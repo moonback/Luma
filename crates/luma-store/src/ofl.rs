@@ -46,7 +46,7 @@ fn ranges(channel: &Value) -> Vec<ChannelRange> {
     if let Some(logical) = channel.get("logicalChannels").and_then(Value::as_array) {
         for item in logical {
             let label = text(item, "name");
-            if let Some(rs) = item.get(" DMXRanges").or_else(|| item.get("ranges")).and_then(Value::as_array) {
+            if let Some(rs) = item.get("ranges").and_then(Value::as_array) {
                 for r in rs {
                     if let Some(bounds) = r.get("dmxRange").and_then(Value::as_array) {
                         if bounds.len() == 2 {
@@ -84,12 +84,18 @@ fn parse_wheels(v: &Value) -> BTreeMap<String, Vec<WheelSlot>> {
         let key = if kind.contains("color") { "color" } else if kind.contains("gobo") { "gobo" } else if kind.contains("prism") { "prism" } else if kind.contains("effect") { "effect" } else { "wheel" };
         let Some(slots) = wheel.get("slots").and_then(Value::as_object) else { continue };
         let mut parsed = Vec::new();
+        let count = slots.len().max(1);
         for (slot_name, slot) in slots {
             let bounds = slot.get("slotNumber").and_then(Value::as_array);
-            let (from, to) = bounds.filter(|a| a.len() == 2)
-                .map(|a| (a[0].as_u64().unwrap_or(0).min(255) as u8, a[1].as_u64().unwrap_or(255).min(255) as u8))
-                .unwrap_or((0, 255));
-            let color = slot.get("color").and_then(Value::as_str).and_then(Rgb::parse);
+            let explicit = bounds.filter(|a| a.len() == 2)
+                .map(|a| (a[0].as_u64().unwrap_or(0).min(255) as u8, a[1].as_u64().unwrap_or(255).min(255) as u8));
+            let (from, to) = explicit.unwrap_or_else(|| {
+                let index = slot.get("slotNumber").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let first = index.saturating_mul(256) / count;
+                let last = ((index + 1).saturating_mul(256) / count).saturating_sub(1);
+                (first.min(255) as u8, last.max(first).min(255) as u8)
+            });
+            let color = slot.get("color").or_else(|| slot.get("colors")).and_then(Value::as_str).and_then(Rgb::parse);
             parsed.push(WheelSlot { name: slot_name.clone(), color, from, to });
         }
         if !parsed.is_empty() { wheels.insert(key.to_string(), parsed); }
