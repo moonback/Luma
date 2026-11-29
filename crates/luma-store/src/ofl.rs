@@ -21,7 +21,13 @@ fn slug(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 fn attr(name: &str, channel: &Value) -> Attr {
-    let s = format!("{} {} {}", name, text(channel, "type"), text(channel, "capability")).to_ascii_lowercase();
+    let capability_type = channel.get("capability").map(|v| text(v, "type")).unwrap_or_default();
+    let logical_types = channel.get("logicalChannels").and_then(Value::as_array)
+        .map(|items| items.iter().map(|item| item.get("ranges").and_then(Value::as_array)
+            .map(|rs| rs.iter().map(|r| text(r, "type")).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    let s = format!("{} {} {} {}", name, text(channel, "type"), capability_type, logical_types).to_ascii_lowercase();
     let compact = s.replace(' ', "").replace('-', "").replace('_', "");
     if compact.contains("panfine") { Attr::PanFine }
     else if compact.contains("tiltfine") { Attr::TiltFine }
@@ -114,14 +120,24 @@ pub fn parse_ofl(json: &str) -> Result<Profile, String> {
     let channels = root.get("availableChannels").and_then(Value::as_object)
         .ok_or_else(|| "Profil OFL sans availableChannels".to_string())?;
     if channels.is_empty() { return Err("Profil OFL sans canal".into()); }
+    let mut fine_aliases: BTreeMap<String, (String, Attr)> = BTreeMap::new();
+    for (coarse_name, value) in channels {
+        let coarse_attr = attr(coarse_name, value);
+        let fine_attr = match coarse_attr { Attr::Pan => Some(Attr::PanFine), Attr::Tilt => Some(Attr::TiltFine), _ => None };
+        if let (Some(fine_attr), Some(aliases)) = (fine_attr, value.get("fineChannelAliases").and_then(Value::as_array)) {
+            for alias in aliases.iter().filter_map(Value::as_str) {
+                fine_aliases.insert(alias.to_string(), (coarse_name.clone(), fine_attr));
+            }
+        }
+    }
     let mut channel_defs = BTreeMap::new();
     for (name, value) in channels {
-        let a = attr(name, value);
-        let fine_of = match a {
+        let a = fine_aliases.get(name).map(|(_, fine)| *fine).unwrap_or_else(|| attr(name, value));
+        let fine_of = fine_aliases.get(name).map(|(coarse, _)| coarse.clone()).or_else(|| match a {
             Attr::PanFine => Some("Pan".into()),
             Attr::TiltFine => Some("Tilt".into()),
             _ => None,
-        };
+        });
         channel_defs.insert(name.clone(), ChannelDef {
             attr: a,
             name: name.clone(),
@@ -138,7 +154,17 @@ pub fn parse_ofl(json: &str) -> Result<Profile, String> {
             if let Some(names) = item.get("channels").and_then(Value::as_array) {
                 for entry in names {
                     if let Some(channel_name) = entry.as_str() {
-                        if let Some(def) = channel_defs.get(channel_name) { defs.push(def.clone()); }
+                        if let Some(def) = channel_defs.get(channel_name) {
+                            defs.push(def.clone());
+                        } else if let Some((coarse, fine_attr)) = fine_aliases.get(channel_name) {
+                            defs.push(ChannelDef {
+                                attr: *fine_attr,
+                                name: channel_name.to_string(),
+                                default: 0,
+                                ranges: Vec::new(),
+                                fine_of: Some(coarse.clone()),
+                            });
+                        }
                     }
                 }
             }
