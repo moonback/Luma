@@ -105,6 +105,7 @@ export function browserPreviewLink(): EngineLink {
       else PROFILES.push(structuredClone(profile));
       return profile;
     },
+    libraryImportQxf: async () => { throw new Error(NOT_HERE); },
     async patchAdd(req: AddFixtures) {
       record();
       const p = PROFILES.find((x) => x.id === req.profile_id)!;
