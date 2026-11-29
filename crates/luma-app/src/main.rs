@@ -117,6 +117,14 @@ fn library_import_profile(state: State<AppState>, profile: Profile) -> Res<Profi
 }
 
 #[tauri::command]
+fn library_import_qxf(state: State<AppState>, xml: String) -> Res<Profile> {
+    let profile = luma_store::qxf::parse_qxf(&xml)?;
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    library.upsert_profile(&profile).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
 fn patch_add(state: State<AppState>, req: AddFixtures) -> Res<PatchView> {
     lock(&state)?.add_fixtures(req)
 }
@@ -294,6 +302,7 @@ fn main() {
             profiles_list,
             library_search,
             library_import_profile,
+            library_import_qxf,
             patch_add,
             patch_update_fixture,
             patch_set_groups,
