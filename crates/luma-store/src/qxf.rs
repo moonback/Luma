@@ -100,32 +100,32 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 let tag = e.local_name();
                 match tag.as_ref() {
                     "FixtureDefinition" | "Fixture" => {
-                        manufacturer = attr(&e, b"Manufacturer").or_else(|| attr(&e, &reader, b"manufacturer")).unwrap_or(manufacturer);
-                        model = attr(&e, &reader, b"Model").or_else(|| attr(&e, &reader, b"Name")).unwrap_or(model);
-                        fixture_type = attr(&e, &reader, b"Type").or_else(|| attr(&e, &reader, b"type")).unwrap_or(fixture_type);
+                        manufacturer = attr(&e, b"Manufacturer").or_else(|| attr(&e, b"manufacturer")).unwrap_or(manufacturer);
+                        model = attr(&e, b"Model").or_else(|| attr(&e, b"Name")).unwrap_or(model);
+                        fixture_type = attr(&e, b"Type").or_else(|| attr(&e, b"type")).unwrap_or(fixture_type);
                     }
                     "Channels" => in_channels = true,
                     "Modes" => in_modes = true,
                     "Channel" if in_channels => {
                         current_channel = Some(RawChannel {
-                            name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
-                            group: attr(&e, &reader, "Group").unwrap_or_default(),
-                            default: number(attr(&e, &reader, b"Default")),
+                            name: attr(&e, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
+                            group: attr(&e, b"Group").unwrap_or_default(),
+                            default: number(attr(&e, b"Default")),
                             ranges: Vec::new(),
                         });
                     }
                     "Mode" if in_modes => {
-                        current_mode = Some(RawMode { name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Mode {}", modes.len() + 1)), channels: Vec::new() });
+                        current_mode = Some(RawMode { name: attr(&e, b"Name").unwrap_or_else(|| format!("Mode {}", modes.len() + 1)), channels: Vec::new() });
                     }
                     "Channel" if in_modes => {
-                        if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, &reader, b"Number").and_then(|s| s.parse::<usize>().ok())) {
+                        if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, b"Number").and_then(|s| s.parse::<usize>().ok())) {
                             mode.channels.push(index);
                         }
                     }
                     "Capability" if current_channel.is_some() => {
                         pending_range = Some(ChannelRange {
-                            from: number(attr(&e, &reader, b"Min")),
-                            to: number(attr(&e, &reader, b"Max")),
+                            from: number(attr(&e, b"Min")),
+                            to: number(attr(&e, b"Max")),
                             name: String::new(),
                         });
                         text_target = "Capability".into();
@@ -138,27 +138,27 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 let tag = e.local_name();
                 match tag.as_ref() {
                     "FixtureDefinition" | "Fixture" => {
-                        manufacturer = attr(&e, &reader, b"Manufacturer").or_else(|| attr(&e, &reader, b"manufacturer")).unwrap_or(manufacturer);
-                        model = attr(&e, &reader, b"Model").or_else(|| attr(&e, &reader, b"Name")).unwrap_or(model);
-                        fixture_type = attr(&e, &reader, b"Type").or_else(|| attr(&e, &reader, b"type")).unwrap_or(fixture_type);
+                        manufacturer = attr(&e, b"Manufacturer").or_else(|| attr(&e, b"manufacturer")).unwrap_or(manufacturer);
+                        model = attr(&e, b"Model").or_else(|| attr(&e, b"Name")).unwrap_or(model);
+                        fixture_type = attr(&e, b"Type").or_else(|| attr(&e, b"type")).unwrap_or(fixture_type);
                     }
                     "Channel" if in_channels => channels.push(RawChannel {
-                        name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
-                        group: attr(&e, &reader, "Group").unwrap_or_default(),
-                        default: number(attr(&e, &reader, b"Default")),
+                        name: attr(&e, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
+                        group: attr(&e, b"Group").unwrap_or_default(),
+                        default: number(attr(&e, b"Default")),
                         ranges: Vec::new(),
                     }),
                     "Channel" if in_modes => {
-                        if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, &reader, b"Number").and_then(|s| s.parse::<usize>().ok())) {
+                        if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, b"Number").and_then(|s| s.parse::<usize>().ok())) {
                             mode.channels.push(index);
                         }
                     }
                     "Capability" if current_channel.is_some() => {
                         if let Some(channel) = &mut current_channel {
                             channel.ranges.push(ChannelRange {
-                                from: number(attr(&e, &reader, b"Min")),
-                                to: number(attr(&e, &reader, b"Max")),
-                                name: attr(&e, &reader, b"Preset").unwrap_or_default(),
+                                from: number(attr(&e, b"Min")),
+                                to: number(attr(&e, b"Max")),
+                                name: attr(&e, b"Preset").unwrap_or_default(),
                             });
                         }
                     }
