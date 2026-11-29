@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Plus, Trash2, TriangleAlert, Undo2, Redo2 } from "lucide-react";
 import { Button, IconButton, Toggle } from "../components/Button";
 import { NumberField, Select } from "../components/Controls";
 import type { EngineLink } from "../engine/link";
@@ -23,6 +23,21 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   useEffect(() => {
     void link.profiles().then(setProfiles);
   }, [link]);
+
+  const undo = async () => { const v = await run(link.patchUndo()); if (v) setView(v); };
+  const redo = async () => { const v = await run(link.patchRedo()); if (v) setView(v); };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable) return;
+      if (event.key.toLowerCase() === "z" && !event.shiftKey) { event.preventDefault(); void undo(); }
+      else if (event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey)) { event.preventDefault(); void redo(); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [link, setView, view]);
 
   const { patch, overlaps } = view;
   const overlapIds = new Set(overlaps.flat());
@@ -61,6 +76,8 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
             void add();
           }}
         >
+          <IconButton label="Annuler (Ctrl+Z)" icon={<Undo2 size={16} />} onClick={() => void undo()} />
+          <IconButton label="Rétablir (Ctrl+Y)" icon={<Redo2 size={16} />} onClick={() => void redo()} />
           <Select
             label="Modèle"
             value={profileId}
