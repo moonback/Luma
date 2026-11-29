@@ -20,9 +20,10 @@ struct RawMode {
 }
 
 fn attr(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
-    e.attributes().flatten()
-        .find(|a| a.key.local_name().as_ref().as_bytes() == key)
-        .filter_map(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok())
+    let attribute = e.attributes().flatten()
+        .find(|a| a.key.local_name().as_ref().as_bytes() == key)?;
+    attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+        .ok()
         .map(|value| value.into_owned())
 }
 
