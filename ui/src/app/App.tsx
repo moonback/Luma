@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cable, FolderOpen, Save, SlidersVertical, Spline } from "lucide-react";
+import { Cable, FolderOpen, Save, SlidersVertical, Sparkles, Spline } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog, Menu, useToast } from "../components/Overlays";
 import { SimBadge, StatusPill } from "../components/Status";
@@ -7,12 +7,14 @@ import { connect, type EngineLink } from "../engine/link";
 import type { Command, PatchView as PV, RecoveryInfo, ShowInfo } from "../engine/types";
 import { globalShortcutsAllowed } from "../lib/shortcuts";
 import { Console } from "./Console";
+import { EffectsView } from "./EffectsView";
+import { FxPanel } from "./FxPanel";
 import { PatchView } from "./PatchView";
 import { OutputView } from "./OutputView";
 import { Plan2D } from "./Plan2D";
 import { useSnapshot } from "./useSnapshot";
 
-type Screen = "console" | "patch" | "output";
+type Screen = "console" | "patch" | "effects" | "output";
 
 export function App() {
   const toast = useToast();
@@ -43,10 +45,13 @@ export function App() {
     [toast],
   );
 
+  // Change à chaque show chargé : les panneaux qui gardent des données du show se rechargent.
+  const [epoch, setEpoch] = useState(0);
   const refresh = useCallback(async () => {
     if (!link) return;
     setInfo(await link.showInfo());
     setView(await link.patchGet());
+    setEpoch((n) => n + 1);
   }, [link]);
   useEffect(() => {
     void refresh();
@@ -135,6 +140,9 @@ export function App() {
           <Button size="sm" variant={screen === "patch" ? "primary" : "ghost"} icon={<Spline size={14} />} aria-current={screen === "patch" ? "page" : undefined} onClick={() => setScreen("patch")}>
             Patch
           </Button>
+          <Button size="sm" variant={screen === "effects" ? "primary" : "ghost"} icon={<Sparkles size={14} />} aria-current={screen === "effects" ? "page" : undefined} onClick={() => setScreen("effects")}>
+            Effets
+          </Button>
           <Button size="sm" variant={screen === "output" ? "primary" : "ghost"} icon={<Cable size={14} />} aria-current={screen === "output" ? "page" : undefined} onClick={() => setScreen("output")}>
             Sortie
           </Button>
@@ -188,7 +196,9 @@ export function App() {
         ) : screen === "console" ? (
           <div className="grid h-full min-h-0 grid-cols-[minmax(560px,640px)_1fr] gap-1">
             {link && <Console snap={snap} send={send} link={link} run={run} />}
-            <section aria-label="Plan de scène" className="flex min-h-0 flex-col gap-2 rounded-md bg-surface p-3">
+            <div className="flex min-h-0 flex-col gap-1">
+            {link && <FxPanel key={epoch} snap={snap} patch={view.patch} send={send} link={link} run={run} />}
+            <section aria-label="Plan de scène" className="flex min-h-0 flex-1 flex-col gap-2 rounded-md bg-surface p-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-xs font-semibold tracking-wider text-text-muted uppercase">Plan de scène</h2>
                 <span className="tabular text-xs text-text-muted">{snap.output.frames_sent} trames · {snap.output.name}</span>
@@ -205,9 +215,12 @@ export function App() {
                 )}
               </div>
             </section>
+            </div>
           </div>
         ) : screen === "output" ? (
           link && <OutputView link={link} snap={snap} run={run} />
+        ) : screen === "effects" ? (
+          link && <EffectsView link={link} patch={view.patch} run={run} />
         ) : (
           link && <PatchView link={link} view={view} setView={setView} snap={snap} run={run} />
         )}

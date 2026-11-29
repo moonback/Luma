@@ -16,38 +16,38 @@ Coupure / activation globale de la sortie DMX avec confirmation,output,must,yes,
 DMX Tester (512 canaux / test par groupe / univers),diagnostic,should,yes,no,
 Moniteur DMX (canaux actifs / fps / univers non émis),diagnostic,should,yes,no,
 Diagnostic RJ45 / USB / rapport copiable,diagnostic,could,yes,no,
-Bibliothèque de fixtures avec recherche et filtre fabricant,fixtures,must,yes,no,source OFL (CC0) + QLC+ (Apache 2.0) avec attribution
-Profils multi-modes (choix du mode DMX),fixtures,must,yes,no,
-Import fixture QLC+ .qxf,fixtures,must,yes,no,
+Bibliothèque de fixtures avec recherche et filtre fabricant,fixtures,must,yes,partial,"génériques Luma + « Mes projecteurs » (%APPDATA%\Luma\library), recherche texte et filtre fabricant, source affichée ; pas encore OFL/QLC+ embarqués ni FTS5"
+Profils multi-modes (choix du mode DMX),fixtures,must,yes,yes,"choix du mode à l'ajout ; profil lyre générique 8 et 10 canaux ; testé moteur + app"
+Import fixture QLC+ .qxf,fixtures,must,yes,partial,"formes Preset= et <Group Byte>/<Colour>, Default, roue de couleurs, obturateur ouvert ; testé sur fichiers écrits pour les tests, pas sur la bibliothèque QLC+ réelle (noms de presets à confirmer)"
 Import fixture Open Fixture Library (JSON),fixtures,should,no,no,ajout propre au clone
 Import fixture XML GrandMA (FixtureShare),fixtures,could,yes,no,
 Import fixture GDTF,fixtures,could,yes,no,
 Éditeur de fixture manuel (canaux typés),fixtures,must,yes,no,
 Création de fixture assistée par LLM (prompt à copier / réponse à coller),fixtures,could,yes,no,pas d'IA embarquée: simple échange de texte
 Export de fixture,fixtures,could,yes,no,
-Conversion couleur RGB vers RGBW/RGBA/UV/roue indexée,fixtures,must,yes,partial,"RGB, Dimmer+RGB, RGBW (part commune sur le blanc) ; pas RGBA/UV/roue"
-Canaux 16 bits (pan/tilt fine),fixtures,must,yes,no,
-Plage utile par canal / bande strobe / valeur par défaut,fixtures,should,yes,no,
+Conversion couleur RGB vers RGBW/RGBA/UV/roue indexée,fixtures,must,yes,partial,"RGB, Dimmer+RGB, RGBW, roue indexée (créneau le plus proche) ; pas RGBA/UV ni calibration"
+Canaux 16 bits (pan/tilt fine),fixtures,must,yes,partial,"pan/tilt grossier + fin, testé moteur ; pas d'essai sur lyre réelle (lot 6)"
+Plage utile par canal / bande strobe / valeur par défaut,fixtures,should,yes,partial,"valeurs par défaut par canal (pan/tilt au centre, obturateur ouvert) ; pas de plage utile ni bande strobe"
 Calibration roue de couleurs et gobos (copier vers autres machines),fixtures,should,yes,no,
 Disposition pixels barres/matrices (lignes / colonnes / serpentin),fixtures,could,yes,no,
-Fenêtre Patch : liste triable/filtrable + fiche appareil,patch,must,yes,partial,"liste éditable (nom, univers, adresse, groupes, suppression) ; pas encore de tri/filtre ni fiche détaillée"
-Ajout depuis bibliothèque avec quantité et nom,patch,must,yes,partial,4 profils génériques Luma ; bibliothèque OFL/QLC+ à venir
+Fenêtre Patch : liste triable/filtrable + fiche appareil,patch,must,yes,partial,"filtre texte, fiche lyre ; pas de tri par colonne"
+Ajout depuis bibliothèque avec quantité et nom,patch,must,yes,yes,"bibliothèque (génériques + importés), mode, quantité, nom, groupe"
 Adressage automatique (1 / 11 / 21... et par groupe),patch,must,yes,partial,"première adresse libre de l'univers, adresses enchaînées ; pas de pas fixe ni ⚡ Auto Adresse global"
 Détection des chevauchements d'adresses,patch,must,yes,yes,"alerte (pas refus), machines identiques ignorées ; testé modèle + vue SQL + UI"
 Univers par appareil (1-4),patch,must,yes,yes,validé moteur + base
-Multi-sélection : renommer en série / groupe / remplacer / supprimer / localiser,patch,should,yes,no,
-Dupliquer une machine en N copies,patch,should,yes,no,
+Multi-sélection : renommer en série / groupe / remplacer / supprimer / localiser,patch,should,yes,partial,"renommer en série, dupliquer, retirer ; pas remplacer/localiser"
+Dupliquer une machine en N copies,patch,should,yes,partial,"duplique la sélection (1 copie chacune, à la suite dans l'univers, mêmes groupes)"
 Affichage dipswitch de l'adresse,patch,could,yes,no,
 Assistant nouveau patch (nombre par position),patch,should,yes,no,
 Patch par défaut de démonstration,patch,should,yes,no,
-Annuler / rétablir dans le patch,patch,must,yes,no,Ctrl+Z / Ctrl+Y
+Annuler / rétablir dans le patch,patch,must,yes,yes,"Ctrl+Z / Ctrl+Y, 100 états, remis à zéro à l'ouverture d'un show ; testé app"
 Avertissement modifications non enregistrées,patch,must,yes,partial,indicateur « non enregistré » + confirmation avant Nouveau/Ouvrir ; pas encore à la fermeture de la fenêtre
 Import patch CSV / TSV / XLSX,patch,could,yes,no,
 Import patch QLC+ .qxw,patch,could,yes,no,
-Export / import du patch (format propre),patch,should,yes,no,MyStrow = .msp; format différent pour le clone
+Export / import du patch (format propre),patch,should,yes,yes,"fichier .lumapatch (JSON versionné), import annulable ; testé app"
 Export du patch en Excel et du plan de feu en PDF,patch,could,yes,no,
-Réglages lyre : limites pan/tilt / débattement / inversions / swap,patch,must,yes,no,
-6 groupes de base (Face / Latéraux / Contre / Douches 1-3) + G/H + familles,groups,must,yes,partial,A–F créés et éditables par projecteur ; G/H et familles à venir
+Réglages lyre : limites pan/tilt / débattement / inversions / swap,patch,must,yes,partial,"inversions, swap, limites pan/tilt en % ; appliqués après la fusion ; testé modèle + moteur ; pas d'essai sur lyre réelle (lot 6)"
+6 groupes de base (Face / Latéraux / Contre / Douches 1-3) + G/H + familles,groups,must,yes,partial,"A–F + G/H (ajout, renommage, suppression de G/H) ; G/H hors surface tant que la disposition n'est pas éditable ; pas de familles"
 Groupes de sélection rapide (créer / renommer / réordonner),groups,should,yes,no,
 Plan de feu 2D : projecteurs colorés en temps réel,stage-2d,must,yes,yes,"canvas alimenté par l'instantané moteur (couleur × intensité, halo)"
 Placement / alignement / répartition sur le plan,stage-2d,must,yes,partial,"glisser-déposer dans l'écran Patch, placement auto par rangée ; pas d'alignement/répartition"
@@ -74,24 +74,24 @@ Cues multiples par mémoire + enchaînement auto / boucle,live,could,yes,no,
 Export / import d'un cue,live,could,yes,no,
 Mémoires par défaut (une colonne par groupe),live,should,yes,no,
 Bouton multifonction TAP / GO / FLASH / FLASH KILL / PAGE+1,live,should,yes,no,
-TAP tempo pour la vitesse des effets,live,must,yes,no,
-Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4, 5 (mémoires) et 8 de architecture.md §5 ; effets, timeline, IA, flash global à venir"
+TAP tempo pour la vitesse des effets,live,must,yes,yes,"moyenne sur 4 intervalles, horloge du moteur ; testé moteur"
+Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4 (dont position XY), 5, 6 (effets) et 8 ; timeline, IA, flash global à venir"
 Override manuel temporaire pendant la lecture d'une séquence,engine,should,yes,no,
-Effets exclusifs ou superposés,engine,should,yes,no,
-Éditeur d'effets à couches,effects,must,yes,no,
-Formes : sinus / flash / triangle / montée / descente / un par un / aléatoire / fixe,effects,must,yes,no,
-Paramètres VIT / AMP / DÉC / GROUPER / SENS / FONDU / DÉPART / MIN / MAX,effects,must,yes,no,
-Cibles Tous / Pair / Impair / groupes / sélection ordonnée,effects,must,yes,no,
-Couleurs de couche (color1 / color2),effects,must,yes,no,
+Effets exclusifs ou superposés,engine,should,yes,yes,"exclusifs par défaut, option Superposer ; testé moteur"
+Éditeur d'effets à couches,effects,must,yes,yes,"écran Effets : 1 à 8 couches, enregistrées dans le show"
+Formes : sinus / flash / triangle / montée / descente / un par un / aléatoire / fixe,effects,must,yes,yes,"toutes, testées moteur (sinus, flash, un par un, aléatoire déterministe…)"
+Paramètres VIT / AMP / DÉC / GROUPER / SENS / FONDU / DÉPART / MIN / MAX,effects,must,yes,partial,"vitesse, amplitude, décalage, sens, min, max ; pas grouper, fondu, départ"
+Cibles Tous / Pair / Impair / groupes / sélection ordonnée,effects,must,yes,partial,"tous, pairs, impairs, groupes A–H ; pas de sélection ordonnée"
+Couleurs de couche (color1 / color2),effects,must,yes,yes,
 Lecture en boucle ou une fois,effects,should,yes,no,
 Sortie live dans l'éditeur + aperçu sur plan,effects,should,yes,no,
-Assignation aux boutons E1-E8,effects,must,yes,no,
-Effets d'usine (strobe / pulse / permut / chenillard...) + restaurer,effects,must,yes,no,effets d'usine écrits par nous
+Assignation aux boutons E1-E8,effects,must,yes,yes,"écran Effets + boutons E1–E8 sur la console"
+Effets d'usine (strobe / pulse / permut / chenillard...) + restaurer,effects,must,yes,yes,"8 effets écrits pour Luma (Respiration, Vague, Chenillard, Stroboscope, Scintillement, Bicolore, Cercle, Balancier) + restaurer"
 Dupliquer / exporter / importer un effet,effects,should,yes,no,
-Vitesse globale des effets,effects,must,yes,no,
-Formes Pan/Tilt : cercle / huit / infini / balancier / pendule / carré,movers,should,yes,no,
-Pad XY de position lyre + centre,movers,must,yes,no,molette = tilt / Ctrl+molette = pan
-Presets de position (Centre / Face / Sol / Plafond / Gauche / Droite + perso),movers,should,yes,no,
+Vitesse globale des effets,effects,must,yes,yes,"÷4 à ×4 autour du tempo"
+Formes Pan/Tilt : cercle / huit / infini / balancier / pendule / carré,movers,should,yes,partial,"cercle, huit, balancier pan, balancier tilt ; pas pendule ni carré"
+Pad XY de position lyre + centre,movers,must,yes,partial,"souris + clavier (flèches, Maj, Origine), bouton Centre ; pas de molette"
+Presets de position (Centre / Face / Sol / Plafond / Gauche / Droite + perso),movers,should,yes,partial,"positions personnelles mémorisées et rappelées ; pas de presets prédéfinis"
 Colonne POS (positions enregistrées sur pads),movers,should,yes,no,
 Symétrie SYM (miroir pan),movers,should,yes,no,
 Effets rapides lyres avec déphasage,movers,could,yes,no,
@@ -168,7 +168,7 @@ Import de scène GLB / GLTF,stage-3d,could,yes,no,
 Écrans vidéo dans le décor (média en cours),stage-3d,could,yes,no,
 Ambiance salle et qualité de rendu,stage-3d,could,yes,no,
 Machine à fumée avec jet visible,stage-3d,could,yes,no,
-Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"fichier .lumashow : patch, groupes et mémoires ; sauvegarde auto + récupération ; playlist/séquences/effets à venir"
+Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"patch, groupes, mémoires, effets, boutons E1–E8, positions ; playlist et séquences à venir"
 Chemins médias relatifs / portabilité du show,project,should,yes,no,
 Versionnage du format et migration,project,should,no,no,ajout propre au clone
 Sauvegarde auto / récupération après crash,project,should,no,yes,"copie après chaque modification + toutes les 30 s dans %LOCALAPPDATA%\Lumaecovery ; proposée au démarrage, choix explicite ; testé (plantage simulé)"

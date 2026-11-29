@@ -1,15 +1,16 @@
 // Pas de console en version publiée.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod library;
 mod show;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
-use luma_model::{Fixture, MemBehavior, Memory, Profile};
+use luma_model::{Effect, Fixture, MemBehavior, Memory, Position, Profile};
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
-use show::{AddFixtures, App, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo};
+use show::{AddFixtures, App, EffectsState, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -119,6 +120,101 @@ fn patch_set_groups(state: State<AppState>, fixture_id: String, group_ids: Vec<S
 #[tauri::command]
 fn patch_delete(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
     lock(&state)?.delete_fixtures(&ids)
+}
+
+#[tauri::command]
+fn patch_undo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.undo()
+}
+
+#[tauri::command]
+fn patch_redo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.redo()
+}
+
+#[tauri::command]
+fn patch_duplicate(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
+    lock(&state)?.duplicate_fixtures(&ids)
+}
+
+#[tauri::command]
+fn patch_rename(state: State<AppState>, ids: Vec<String>, base: String) -> Res<PatchView> {
+    lock(&state)?.rename_fixtures(&ids, &base)
+}
+
+#[tauri::command]
+fn group_add(state: State<AppState>, name: String) -> Res<PatchView> {
+    lock(&state)?.add_group(&name)
+}
+
+#[tauri::command]
+fn group_rename(state: State<AppState>, id: String, name: String) -> Res<PatchView> {
+    lock(&state)?.rename_group(&id, &name)
+}
+
+#[tauri::command]
+fn group_delete(state: State<AppState>, id: String) -> Res<PatchView> {
+    lock(&state)?.delete_group(&id)
+}
+
+#[tauri::command]
+fn patch_export(state: State<AppState>, path: PathBuf) -> Res<()> {
+    lock(&state)?.export_patch(&path)
+}
+
+#[tauri::command]
+fn patch_import(state: State<AppState>, path: PathBuf) -> Res<PatchView> {
+    lock(&state)?.import_patch(&path)
+}
+
+#[tauri::command]
+fn library_import_qxf(state: State<AppState>, path: PathBuf) -> Res<Profile> {
+    let r = lock(&state)?.import_qxf(&path);
+    match &r {
+        Ok(p) => eprintln!("[luma] profil importé : {} {} ({} modes)", p.manufacturer, p.model, p.modes.len()),
+        Err(e) => eprintln!("[luma] import .qxf refusé : {e}"),
+    }
+    r
+}
+
+#[tauri::command]
+fn effects_get(state: State<AppState>) -> Res<EffectsState> {
+    lock(&state)?.effects()
+}
+
+#[tauri::command]
+fn effect_save(state: State<AppState>, effect: Effect) -> Res<EffectsState> {
+    lock(&state)?.save_effect(effect)
+}
+
+#[tauri::command]
+fn effect_delete(state: State<AppState>, id: String) -> Res<EffectsState> {
+    lock(&state)?.delete_effect(&id)
+}
+
+#[tauri::command]
+fn effect_slot_set(state: State<AppState>, slot: u8, effect_id: Option<String>) -> Res<EffectsState> {
+    lock(&state)?.set_effect_slot(slot, effect_id)
+}
+
+#[tauri::command]
+fn effects_restore_factory(state: State<AppState>) -> Res<EffectsState> {
+    lock(&state)?.restore_factory_effects()
+}
+
+#[tauri::command]
+fn positions_list(state: State<AppState>) -> Res<Vec<Position>> {
+    lock(&state)?.positions()
+}
+
+#[tauri::command]
+fn position_record(state: State<AppState>, name: String, fixtures: Vec<String>) -> Res<Vec<Position>> {
+    lock(&state)?.record_position(&name, &fixtures)
+}
+
+#[tauri::command]
+fn position_delete(state: State<AppState>, id: String) -> Res<Vec<Position>> {
+    lock(&state)?.delete_position(&id)
 }
 
 #[tauri::command]
@@ -264,6 +360,24 @@ fn main() {
             patch_update_fixture,
             patch_set_groups,
             patch_delete,
+            patch_undo,
+            patch_redo,
+            patch_duplicate,
+            patch_rename,
+            group_add,
+            group_rename,
+            group_delete,
+            patch_export,
+            patch_import,
+            library_import_qxf,
+            effects_get,
+            effect_save,
+            effect_delete,
+            effect_slot_set,
+            effects_restore_factory,
+            positions_list,
+            position_record,
+            position_delete,
             output_state,
             output_ports,
             output_connect,

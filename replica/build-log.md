@@ -104,3 +104,27 @@
   - la fenêtre Tauri n'a pas été relancée après ce lot : les commandes sont couvertes par les tests `luma-app`, et l'interface a été vérifiée dans l'aperçu ;
   - le REC depuis l'APC (seulement depuis l'écran pour l'instant).
 - **Fonctionnalités indispensables** (79) : voir `features.csv`.
+
+## 2026-11-29 : lots 7 et 8, première partie (bibliothèque, patch, effets, lyres)
+
+- **Périmètre** : le cœur des deux lots, de bout en bout (moteur testé, show, interface). Ce qui reste est listé dans `ROADMAP.md` et marqué `partial` ou `no` dans `features.csv`.
+- **Bibliothèque** :
+  - génériques Luma + « Mes projecteurs » dans `%APPDATA%\Luma\library` (un JSON par profil, hors du show) ;
+  - import QLC+ `.qxf` (forme `Preset=` et forme `<Group Byte>`/`<Colour>`), id dérivé du fabricant et du modèle : un réimport remplace ;
+  - nouveau profil générique « Lyre wash RGBW » (8 et 10 canaux).
+- **Moteur** :
+  - pan/tilt 16 bits (grossier + fin), réglages lyre appliqués après la fusion (swap, inversions, limites) ;
+  - roue de couleurs : créneau le plus proche de la couleur demandée ;
+  - couche 6 : effets à couches, phase tirée de l'horloge du moteur (déterministe), exclusifs ou superposés, vitesse globale, TAP ;
+  - pad XY (couche 4) et positions mémorisées ;
+  - les groupes G et H ne prennent pas les colonnes 7 et 8 de la page 1 (elles restent aux mémoires).
+- **Show** : réglages lyre (`fixtures.settings`), effets, boutons E1–E8 et positions enregistrés ; schéma inchangé (version 1), les shows des lots précédents s'ouvrent.
+- **Interface** : écran Patch refondu (recherche, mode, import `.qxf`, filtre, multi-sélection, annuler/rétablir, groupes, fiche lyre, export/import), écran Effets, panneau E1–E8 / TAP / vitesse / pad XY sur la console.
+- **Tests** : 108 tests Rust, 0 échec. Clippy : aucun avertissement ajouté (les 10 existants restent). `pnpm --dir ui build` sans erreur. Application de bureau lancée : journal sans erreur.
+- **Vérifié dans l'aperçu à 1280×720** : patch avec lyres et fiche lyre, console avec effets et pad XY (souris et clavier), écran Effets. Captures : `clone-screens/S09-patch-lyres-lot7.jpg`, `S01-console-effets-lot8.jpg`, `S19-effets-lot8.jpg`.
+- **Non vérifié** :
+  - l'import sur de vrais fichiers de la bibliothèque QLC+ : les noms de presets viennent de la connaissance du format, pas d'une relecture des sources QLC+ (la vérification en ligne n'a pas pu être faite) ;
+  - aucune lyre réelle : sens, limites et valeurs d'obturateur à confirmer au lot 6 ;
+  - aucune des nouvelles commandes n'a été cliquée dans la fenêtre Tauri (effets, positions, annuler/rétablir, groupes, import `.qxf`, export/import `.lumapatch`) : leur logique est couverte par les tests `luma-app`, l'interface par l'aperçu navigateur, mais le passage IPC réel reste à essayer.
+- **Écart avec `architecture.md`** : « Mes projecteurs » est un JSON par profil dans `%APPDATA%\Luma\library\`, pas encore `user-library.db`.
+- **Fonctionnalités indispensables** (79) : 21 faites, 29 partielles, 29 à faire (16 bits et réglages lyre restent partiels tant qu'aucune lyre réelle n'a été essayée).

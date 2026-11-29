@@ -7,6 +7,8 @@ export interface FixtureView {
   id: string;
   color: Hex;
   intensity: number; // 0..1
+  pan: number; // 0..1, 0,5 = centre (après effets)
+  tilt: number;
 }
 export interface PadView {
   color: Hex;
@@ -29,6 +31,13 @@ export interface SurfaceView {
   columns: ColumnView[];
   master: number;
   blackout: boolean;
+  fx: FxView;
+}
+export interface FxView {
+  slots: { effect_id: string | null; name: string | null; active: boolean }[];
+  speed: number; // 0..100, 50 = tempo
+  bpm: number;
+  stack: boolean;
 }
 export type LinkStatus = "simulation" | "connected" | "unconfirmed" | "disconnected" | "busy" | "off";
 export interface Snapshot {
@@ -46,15 +55,63 @@ export type Command =
   | { type: "master"; value: number }
   | { type: "blackout"; on: boolean }
   | { type: "clear" }
-  | { type: "page_set"; page: number };
+  | { type: "page_set"; page: number }
+  | { type: "effect_toggle"; slot: number }
+  | { type: "effect_stop_all" }
+  | { type: "effect_speed"; value: number }
+  | { type: "effect_stack"; on: boolean }
+  | { type: "tap" }
+  | { type: "position_xy"; fixtures: string[]; pan: number; tilt: number }
+  | { type: "position_recall"; id: string };
 
 export type Attr =
   | "dimmer" | "red" | "green" | "blue" | "white" | "amber" | "uv" | "strobe"
-  | "pan" | "pan_fine" | "tilt" | "tilt_fine" | "special";
+  | "pan" | "pan_fine" | "tilt" | "tilt_fine" | "color_wheel" | "gobo" | "shutter" | "special";
 
 export interface Mode {
   name: string;
-  channels: { attr: Attr; name: string; default: number }[];
+  channels: { attr: Attr; name: string; default: number; slots?: { value: number; color: Hex; name: string }[] }[];
+}
+export interface FixtureSettings {
+  invert_pan: boolean;
+  invert_tilt: boolean;
+  swap: boolean;
+  pan_min: number;
+  pan_max: number;
+  tilt_min: number;
+  tilt_max: number;
+}
+
+export type Shape = "sine" | "flash" | "triangle" | "ramp_up" | "ramp_down" | "chase" | "random" | "fixed" | "circle" | "eight" | "pan_swing" | "tilt_swing";
+export type FxAttr = "dimmer" | "color" | "position";
+export type Target = { kind: "all" } | { kind: "even" } | { kind: "odd" } | { kind: "group"; id: string };
+export interface EffectLayer {
+  attr: FxAttr;
+  shape: Shape;
+  target: Target;
+  rate: number; // cycles par temps
+  amp: number;
+  spread: number;
+  reverse: boolean;
+  min: number;
+  max: number;
+  color1: Hex;
+  color2: Hex;
+}
+export interface Effect {
+  id: string;
+  name: string;
+  layers: EffectLayer[];
+  factory: boolean;
+}
+export interface EffectsState {
+  effects: Effect[];
+  slots: (string | null)[];
+}
+export interface Position {
+  id: string;
+  name: string;
+  values: Record<string, { pan: number; tilt: number }>;
 }
 export interface Profile {
   id: string;
@@ -76,6 +133,7 @@ export interface Fixture {
   footprint: number;
   pos2d_x: number;
   pos2d_y: number;
+  settings: FixtureSettings;
 }
 export interface Group {
   id: string;
@@ -93,6 +151,8 @@ export interface Patch {
 export interface PatchView {
   patch: Patch;
   overlaps: [string, string][];
+  can_undo: boolean;
+  can_redo: boolean;
 }
 export interface ShowInfo {
   name: string;

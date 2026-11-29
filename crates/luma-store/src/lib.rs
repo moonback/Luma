@@ -5,7 +5,7 @@
 //! shortcut: copie de travail en mémoire, pas encore d'autosave dans %LOCALAPPDATA%\Luma\recovery
 //! (architecture.md § 6.3) ; à ajouter avant tout usage en spectacle.
 
-use luma_model::{Fixture, Group, Memory, Patch, Profile};
+use luma_model::{Effect, Fixture, Group, Memory, Patch, Position, Profile};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,9 @@ impl ShowStore {
         let mut s = Self { conn, path: None, dirty: false };
         let patch = Patch { profiles: vec![], fixtures: vec![], groups: luma_model::default_groups() };
         s.save_patch(&patch)?;
+        let fx = luma_model::factory_effects();
+        let slots: Vec<Option<String>> = fx.iter().map(|e| Some(e.id.clone())).collect();
+        s.save_effects(&fx, &slots)?;
         s.dirty = false;
         Ok(s)
     }
@@ -180,25 +183,34 @@ impl ShowStore {
         }
 
         let mut st = self.conn.prepare(
-            "SELECT id, profile_id, mode_name, name, patch_order, universe, address, footprint, pos2d_x, pos2d_y
+            "SELECT id, profile_id, mode_name, name, patch_order, universe, address, footprint, pos2d_x, pos2d_y, settings
              FROM fixtures ORDER BY patch_order",
         )?;
-        let fixtures = st
+        let rows = st
             .query_map([], |r| {
-                Ok(Fixture {
-                    id: r.get(0)?,
-                    profile_id: r.get(1)?,
-                    mode_name: r.get(2)?,
-                    name: r.get(3)?,
-                    patch_order: r.get(4)?,
-                    universe: r.get(5)?,
-                    address: r.get(6)?,
-                    footprint: r.get(7)?,
-                    pos2d_x: r.get(8)?,
-                    pos2d_y: r.get(9)?,
-                })
+                Ok((
+                    Fixture {
+                        id: r.get(0)?,
+                        profile_id: r.get(1)?,
+                        mode_name: r.get(2)?,
+                        name: r.get(3)?,
+                        patch_order: r.get(4)?,
+                        universe: r.get(5)?,
+                        address: r.get(6)?,
+                        footprint: r.get(7)?,
+                        pos2d_x: r.get(8)?,
+                        pos2d_y: r.get(9)?,
+                        settings: Default::default(),
+                    },
+                    r.get::<_, String>(10)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut fixtures = Vec::with_capacity(rows.len());
+        for (mut f, settings) in rows {
+            f.settings = serde_json::from_str(&settings)?; // '{}' des shows antérieurs = réglages par défaut
+            fixtures.push(f);
+        }
 
         let mut st = self.conn.prepare("SELECT id, code, name, sort_order, max_level FROM groups ORDER BY sort_order")?;
         let mut groups = st
@@ -232,13 +244,25 @@ impl ShowStore {
         tx.execute("UPDATE fixtures SET patch_order = -patch_order - 1000000", [])?;
         for f in &patch.fixtures {
             tx.execute(
-                "INSERT INTO fixtures(id, profile_id, mode_name, name, patch_order, universe, address, footprint, pos2d_x, pos2d_y)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO fixtures(id, profile_id, mode_name, name, patch_order, universe, address, footprint, pos2d_x, pos2d_y, settings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET profile_id=excluded.profile_id, mode_name=excluded.mode_name, name=excluded.name,
                    patch_order=excluded.patch_order, universe=excluded.universe, address=excluded.address,
-                   footprint=excluded.footprint, pos2d_x=excluded.pos2d_x, pos2d_y=excluded.pos2d_y,
+                   footprint=excluded.footprint, pos2d_x=excluded.pos2d_x, pos2d_y=excluded.pos2d_y, settings=excluded.settings,
                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-                params![f.id, f.profile_id, f.mode_name, f.name, f.patch_order, f.universe, f.address, f.footprint, f.pos2d_x, f.pos2d_y],
+                params![
+                    f.id,
+                    f.profile_id,
+                    f.mode_name,
+                    f.name,
+                    f.patch_order,
+                    f.universe,
+                    f.address,
+                    f.footprint,
+                    f.pos2d_x,
+                    f.pos2d_y,
+                    serde_json::to_string(&f.settings)?
+                ],
             )?;
         }
         for g in &patch.groups {
@@ -323,6 +347,77 @@ impl ShowStore {
         Ok(())
     }
 
+    /// Effets du show et affectation des boutons E1–E8 (8 entrées).
+    pub fn load_effects(&self) -> Result<(Vec<Effect>, Vec<Option<String>>)> {
+        let mut st = self.conn.prepare("SELECT id, name, layers, is_factory FROM effects ORDER BY name")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut effects = Vec::with_capacity(rows.len());
+        for (id, name, layers, factory) in rows {
+            effects.push(Effect { id, name, layers: serde_json::from_str(&layers)?, factory });
+        }
+        let mut slots = vec![None; 8];
+        let mut st = self.conn.prepare("SELECT slot, effect_id FROM effect_slots")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, Option<String>>(1)?)))? {
+            let (slot, id) = row?;
+            slots[slot as usize - 1] = id; // 1..=8 garanti par le CHECK de la table
+        }
+        Ok((effects, slots))
+    }
+
+    /// Remplace effets et boutons (transaction unique).
+    pub fn save_effects(&mut self, effects: &[Effect], slots: &[Option<String>]) -> Result<()> {
+        if slots.len() != 8 {
+            return Err(StoreError::Invalid("il faut exactement 8 boutons d'effet".into()));
+        }
+        for e in effects {
+            e.check().map_err(StoreError::Invalid)?;
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM effect_slots", [])?;
+        tx.execute("DELETE FROM effects", [])?;
+        for e in effects {
+            let kind = e.layers.first().map(|l| serde_json::to_value(l.shape)).transpose()?.and_then(|v| v.as_str().map(String::from));
+            tx.execute(
+                "INSERT INTO effects(id, name, kind, layers, is_factory) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![e.id, e.name, kind.unwrap_or_default(), serde_json::to_string(&e.layers)?, e.factory],
+            )?;
+        }
+        for (i, id) in slots.iter().enumerate() {
+            tx.execute("INSERT INTO effect_slots(slot, effect_id) VALUES (?1, ?2)", params![i as i64 + 1, id])?;
+        }
+        tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn load_positions(&self) -> Result<Vec<Position>> {
+        let mut st = self.conn.prepare("SELECT id, name, values_json FROM positions ORDER BY created_at, id")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, name, values) in rows {
+            out.push(Position { id, name, values: serde_json::from_str(&values)? });
+        }
+        Ok(out)
+    }
+
+    pub fn save_positions(&mut self, positions: &[Position]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM positions", [])?;
+        for p in positions {
+            tx.execute(
+                "INSERT INTO positions(id, name, values_json) VALUES (?1, ?2, ?3)",
+                params![p.id, p.name, serde_json::to_string(&p.values)?],
+            )?;
+        }
+        tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Alerte de chevauchement calculée par la base (vue v_address_overlaps).
     pub fn overlaps(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare("SELECT fixture_a, fixture_b FROM v_address_overlaps ORDER BY fixture_a, fixture_b")?;
@@ -351,6 +446,7 @@ mod tests {
                 footprint: 3,
                 pos2d_x: i as f32 * 0.25,
                 pos2d_y: 0.75,
+                settings: Default::default(),
             })
             .collect();
         groups[0].members = fixtures.iter().map(|f| f.id.clone()).collect();
@@ -472,6 +568,43 @@ mod tests {
         let dup = Memory { id: "mem-2".into(), ..m.clone() };
         assert!(s.save_memories(&[m.clone(), dup]).is_err());
         assert_eq!(s.load_memories().unwrap(), vec![m]);
+    }
+
+    #[test]
+    fn mover_settings_effects_and_positions_roundtrip() {
+        use luma_model::{FixtureSettings, PanTilt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fx.lumashow");
+        let mut s = ShowStore::new("FX").unwrap();
+        let (fx, slots) = s.load_effects().unwrap();
+        assert_eq!(fx.len(), 8, "un show neuf a les effets d'usine");
+        assert!(slots.iter().all(Option::is_some), "rangés sur E1 à E8");
+
+        let mut p = sample();
+        p.fixtures[0].settings = FixtureSettings { invert_pan: true, swap: true, tilt_min: 10, tilt_max: 90, ..Default::default() };
+        s.save_patch(&p).unwrap();
+        let mut slots2 = slots.clone();
+        slots2[7] = None;
+        let mine = Effect { id: "mon-fx".into(), name: "Mon effet".into(), factory: false, ..fx[0].clone() };
+        let mut all = fx.clone();
+        all.push(mine);
+        s.save_effects(&all, &slots2).unwrap();
+        let pos = Position { id: "p1".into(), name: "Public".into(), values: [("fx0".to_string(), PanTilt { pan: 0.2, tilt: 0.8 })].into_iter().collect() };
+        s.save_positions(std::slice::from_ref(&pos)).unwrap();
+        s.save_as(&file).unwrap();
+
+        let back = ShowStore::open(&file).unwrap();
+        assert_eq!(back.load_patch().unwrap(), p);
+        let (fx_back, slots_back) = back.load_effects().unwrap();
+        assert_eq!(fx_back.len(), 9);
+        assert_eq!(slots_back, slots2);
+        assert_eq!(back.load_positions().unwrap(), vec![pos]);
+        // Noms d'effet en double : refusé par la base, rien n'est écrit.
+        let dup = Effect { id: "autre".into(), ..all[8].clone() };
+        let mut bad = all.clone();
+        bad.push(dup);
+        assert!(s.save_effects(&bad, &slots2).is_err());
+        assert_eq!(s.load_effects().unwrap().0.len(), 9);
     }
 
     #[test]

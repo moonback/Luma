@@ -3,7 +3,7 @@
 // Ce n'est PAS le moteur : il reproduit grossièrement la couche « pads/faders » pour l'affichage.
 // La vérité (fusion, DMX, enregistrement) est le moteur Rust, testé par cargo test.
 import type { EngineLink } from "./link";
-import type { AddFixtures, ArtNetConfig, Command, Fixture, Group, OutputState, Patch, PatchView, Profile, Snapshot } from "./types";
+import type { AddFixtures, ArtNetConfig, Command, Effect, EffectLayer, EffectsState, Fixture, FixtureSettings, Group, OutputState, Patch, PatchView, Position, Profile, Snapshot } from "./types";
 
 const PALETTE = ["#ffffff", "#ff0000", "#ff6000", "#ffc800", "#00ff00", "#0040ff", "#a000ff", "#ff008c"];
 const NOT_HERE = "Disponible seulement dans l'application de bureau (aperçu navigateur).";
@@ -17,7 +17,16 @@ const PROFILES: Profile[] = [
     modes: [{ name: "4 canaux", channels: ["red", "green", "blue", "white"].map((a) => ({ attr: a as never, name: a, default: 0 })) }] },
   { id: "generic-dimmer", manufacturer: "Générique", model: "Gradateur", kind: "dimmer", source: "user", source_license: null,
     modes: [{ name: "1 canal", channels: [{ attr: "dimmer", name: "dimmer", default: 0 }] }] },
+  { id: "generic-mover", manufacturer: "Générique", model: "Lyre wash RGBW", kind: "moving_head", source: "user", source_license: null,
+    modes: [{ name: "8 canaux", channels: ["pan", "tilt", "dimmer", "red", "green", "blue", "white", "shutter"].map((a) => ({ attr: a as never, name: a, default: 0 })) }] },
 ];
+
+const SETTINGS: FixtureSettings = { invert_pan: false, invert_tilt: false, swap: false, pan_min: 0, pan_max: 100, tilt_min: 0, tilt_max: 100 };
+const LAYER: EffectLayer = { attr: "dimmer", shape: "sine", target: { kind: "all" }, rate: 1, amp: 100, spread: 0, reverse: false, min: 0, max: 100, color1: "#ff0000", color2: "#0040ff" };
+// Noms seulement (affichage) : les vrais effets d'usine et leur rendu sont dans le moteur Rust.
+const FACTORY: Effect[] = ["Respiration", "Vague", "Chenillard", "Stroboscope", "Scintillement", "Bicolore", "Cercle", "Balancier"].map((name, i) => ({
+  id: `fx-usine-${i}`, name, factory: true, layers: [{ ...LAYER, attr: i >= 6 ? "position" : i === 5 ? "color" : "dimmer", shape: i === 6 ? "circle" : i === 7 ? "pan_swing" : "sine" }],
+}));
 
 const DEFAULT_ARTNET: ArtNetConfig = {
   node_ip: "2.0.0.15",
@@ -35,9 +44,13 @@ export function browserPreviewLink(): EngineLink {
   };
   const st = new Map<string, { level: number; muted: boolean; color: string; seq: number }>();
   let seq = 0, page = 1, master = 100, blackout = false, ticks = 0, n = 0;
+  let fx: EffectsState = { effects: structuredClone(FACTORY), slots: FACTORY.map((e) => e.id) };
+  let fxOn: number[] = [], speed = 50, stack = false, positions: Position[] = [];
+  const pos = new Map<string, { pan: number; tilt: number }>();
   const g = (id: string) => st.get(id) ?? (st.set(id, { level: 0, muted: false, color: "#ffffff", seq: 0 }), st.get(id)!);
-  const colGroup = (col: number): Group | undefined => (page === 1 ? [...patch.groups].sort((a, b) => a.sort_order - b.sort_order)[col - 1] : undefined);
-  const view = (): PatchView => ({ patch: structuredClone(patch), overlaps: [] });
+  const colGroup = (col: number): Group | undefined => (page === 1 ? [...patch.groups].sort((a, b) => a.sort_order - b.sort_order).slice(0, 6)[col - 1] : undefined);
+  const view = (): PatchView => ({ patch: structuredClone(patch), overlaps: [], can_undo: false, can_redo: false });
+  const fxState = async () => structuredClone(fx);
 
   const snapshot = (): Snapshot => ({
     surface: {
@@ -53,6 +66,10 @@ export function browserPreviewLink(): EngineLink {
             : PALETTE.map(() => ({ color: "#000000", active: false, empty: true, momentary: false, label: null })),
         };
       }),
+      fx: {
+        slots: fx.slots.map((id, i) => ({ effect_id: id, name: fx.effects.find((e) => e.id === id)?.name ?? null, active: fxOn.includes(i + 1) })),
+        speed, bpm: 120, stack,
+      },
     },
     fixtures: patch.fixtures.map((f) => {
       let level = 0, color = "#ffffff", best = 0;
@@ -61,7 +78,8 @@ export function browserPreviewLink(): EngineLink {
         level = Math.max(level, s.muted ? 0 : s.level);
         if (s.seq >= best) { best = s.seq; color = s.color; }
       }
-      return { id: f.id, color, intensity: blackout ? 0 : (level / 100) * (master / 100) };
+      const p = pos.get(f.id) ?? { pan: 0.5, tilt: 0.5 };
+      return { id: f.id, color, intensity: blackout ? 0 : (level / 100) * (master / 100), ...p };
     }),
     output: { name: "Simulation", status: "simulation", frames_sent: ticks, last_error: null },
     stats: { fps: 40, ticks, max_late_us: 0, avg_late_us: 0 },
@@ -74,8 +92,17 @@ export function browserPreviewLink(): EngineLink {
       case "mute": { const grp = colGroup(c.col); if (grp) g(grp.id).muted = c.on; break; }
       case "master": master = c.value; break;
       case "blackout": blackout = c.on; break;
-      case "clear": st.forEach((s) => { s.level = 0; s.color = "#ffffff"; s.seq = 0; }); break;
+      case "clear": st.forEach((s) => { s.level = 0; s.color = "#ffffff"; s.seq = 0; }); fxOn = []; pos.clear(); break;
       case "page_set": page = c.page; break;
+      case "effect_toggle":
+        if (fxOn.includes(c.slot)) fxOn = fxOn.filter((s) => s !== c.slot);
+        else if (fx.slots[c.slot - 1]) fxOn = stack ? [...fxOn, c.slot] : [c.slot];
+        break;
+      case "effect_stop_all": fxOn = []; break;
+      case "effect_speed": speed = c.value; break;
+      case "effect_stack": stack = c.on; if (!c.on) fxOn = fxOn.slice(-1); break;
+      case "position_xy": c.fixtures.forEach((id) => pos.set(id, { pan: c.pan, tilt: c.tilt })); break;
+      case "position_recall": Object.entries(positions.find((p) => p.id === c.id)?.values ?? {}).forEach(([k, v]) => pos.set(k, v)); break;
     }
   };
 
@@ -110,7 +137,7 @@ export function browserPreviewLink(): EngineLink {
         patch.fixtures.push({
           id, profile_id: p.id, mode_name: p.modes[0].name, name: `${req.name || p.model} ${patch.fixtures.length + 1}`,
           patch_order: patch.fixtures.length, universe: req.universe, address: start + i * fp, footprint: fp,
-          pos2d_x: Math.min(0.98, rowEnd + (span * (i + 1)) / (req.count + 1)), pos2d_y: y,
+          pos2d_x: Math.min(0.98, rowEnd + (span * (i + 1)) / (req.count + 1)), pos2d_y: y, settings: { ...SETTINGS },
         });
       }
       if (!patch.profiles.some((x) => x.id === p.id)) patch.profiles.push(p);
@@ -151,5 +178,45 @@ export function browserPreviewLink(): EngineLink {
       patch.groups.forEach((grp) => (grp.members = grp.members.filter((m) => !ids.includes(m))));
       return view();
     },
+    pickFile: async () => null,
+    pickPatchSavePath: async () => null,
+    importQxf: async () => { throw new Error(NOT_HERE); },
+    patchUndo: async () => { throw new Error(NOT_HERE); },
+    patchRedo: async () => { throw new Error(NOT_HERE); },
+    patchDuplicate: async () => { throw new Error(NOT_HERE); },
+    async patchRename(ids, base) {
+      patch.fixtures.filter((f) => ids.includes(f.id)).forEach((f, i) => (f.name = `${base} ${i + 1}`));
+      return view();
+    },
+    async groupAdd(name) {
+      const code = ["G", "H"].find((c) => !patch.groups.some((x) => x.code === c));
+      if (!code) throw new Error("les 8 groupes (A à H) existent déjà");
+      patch.groups.push({ id: `grp-${code}`, code, name: name || `Groupe ${code}`, sort_order: patch.groups.length, max_level: 100, members: [] });
+      return view();
+    },
+    async groupRename(id, name) { patch.groups.find((x) => x.id === id)!.name = name; return view(); },
+    async groupDelete(id) { patch.groups = patch.groups.filter((x) => x.id !== id); return view(); },
+    patchExport: async () => { throw new Error(NOT_HERE); },
+    patchImport: async () => { throw new Error(NOT_HERE); },
+    effects: fxState,
+    async effectSave(e) {
+      const id = e.id || `fx-${++n}`;
+      fx.effects = [...fx.effects.filter((x) => x.id !== id), { ...e, id }];
+      return fxState();
+    },
+    async effectDelete(id) {
+      fx = { effects: fx.effects.filter((e) => e.id !== id), slots: fx.slots.map((s) => (s === id ? null : s)) };
+      return fxState();
+    },
+    async effectSlotSet(slot, id) { fx.slots[slot - 1] = id; return fxState(); },
+    async effectsRestoreFactory() { fx = { effects: structuredClone(FACTORY), slots: FACTORY.map((e) => e.id) }; return fxState(); },
+    positions: async () => structuredClone(positions),
+    async positionRecord(name, fixtures) {
+      const ids = fixtures.length ? fixtures : patch.fixtures.filter((f) => f.profile_id === "generic-mover").map((f) => f.id);
+      if (!ids.length) throw new Error("aucune lyre (canal pan ou tilt) dans la sélection");
+      positions.push({ id: `pos-${++n}`, name: name || `Position ${positions.length + 1}`, values: Object.fromEntries(ids.map((id) => [id, pos.get(id) ?? { pan: 0.5, tilt: 0.5 }])) });
+      return structuredClone(positions);
+    },
+    async positionDelete(id) { positions = positions.filter((p) => p.id !== id); return structuredClone(positions); },
   };
 }

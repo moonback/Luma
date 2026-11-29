@@ -2,19 +2,24 @@
 //! Déterministe : même patch + même suite de commandes ⇒ mêmes trames. Aucune dépendance UI.
 //!
 //! Couverture des règles d'architecture.md § 5 :
-//! couches 1 (défauts), 4 (pads/faders de groupe : couleur LTP, intensité HTP),
-//! 5 (mémoires partielles : interrupteur, flash, flash solo, fondus, fader de colonne), 8 (mute, master, noir).
-//! Couches 2, 3, 6, 7 (timeline, IA, effets, flash global) : lots suivants.
+//! couches 1 (défauts, pan/tilt au centre), 4 (pads/faders de groupe : couleur LTP, intensité HTP ; position XY des lyres),
+//! 5 (mémoires partielles : interrupteur, flash, flash solo, fondus, fader de colonne), 6 (effets E1–E8),
+//! 8 (mute, master, noir). Couches 2, 3, 7 (timeline, IA, flash global) : lots suivants.
 
 pub mod runtime;
 
-use luma_model::{Attr, DmxFrame, MemBehavior, Memory, Patch, Rgb};
+use luma_model::{Attr, DmxFrame, Effect, FxAttr, MemBehavior, Memory, PanTilt, Patch, Position, Rgb, Shape, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const PAGES: u8 = 20;
 pub const COLUMNS: u8 = 8;
 pub const ROWS: u8 = 8;
+pub const FX_SLOTS: u8 = 8;
+/// Groupes affichés sur la page 1 (A à F). G et H servent de cibles (effets, lyres) sans prendre
+/// les colonnes 7 et 8, qui restent aux mémoires tant que la disposition n'est pas éditable.
+pub const SURFACE_GROUPS: usize = 6;
+pub const BPM_DEFAULT: f32 = 120.0;
 /// Niveau initial d'une colonne de mémoires.
 /// shortcut: 100 (et non 0 comme les groupes) pour qu'une mémoire rappelée s'allume tout de suite.
 pub const MEM_LEVEL_DEFAULT: u8 = 100;
@@ -45,6 +50,19 @@ pub enum Command {
     Blackout { on: bool },
     Clear,
     PageSet { page: u8 },
+    /// Effets du show et leur affectation aux boutons E1–E8 (8 entrées, id d'effet ou vide).
+    SetEffects { effects: Vec<Effect>, slots: Vec<Option<String>> },
+    EffectToggle { slot: u8 },
+    EffectStopAll,
+    /// Vitesse globale 0..=100 (50 = tempo, 0 = ÷4, 100 = ×4).
+    EffectSpeed { value: u8 },
+    /// Effets superposés (sinon exclusifs : lancer un effet arrête les autres).
+    EffectStack { on: bool },
+    Tap,
+    SetPositions { positions: Vec<Position> },
+    /// Position du pad XY pour ces projecteurs (0..=1, 0,5 = centre).
+    PositionXy { fixtures: Vec<String>, pan: f32, tilt: f32 },
+    PositionRecall { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,13 +124,75 @@ impl Command {
             Command::PageSet { page } => {
                 if (1..=PAGES).contains(page) { Ok(()) } else { err("page hors de 1 à 20") }
             }
-            Command::Blackout { .. } | Command::Clear => Ok(()),
+            Command::SetEffects { effects, slots } => {
+                let mut ids = HashSet::new();
+                for e in effects {
+                    e.check().map_err(CommandError)?;
+                    if !ids.insert(e.id.as_str()) {
+                        return err("deux effets ont le même identifiant");
+                    }
+                }
+                if slots.len() != FX_SLOTS as usize {
+                    return err("il faut exactement 8 boutons d'effet");
+                }
+                if slots.iter().flatten().any(|s| !ids.contains(s.as_str())) {
+                    return err("un bouton d'effet vise un effet inconnu");
+                }
+                Ok(())
+            }
+            Command::EffectToggle { slot } => {
+                if (1..=FX_SLOTS).contains(slot) { Ok(()) } else { err("bouton d'effet hors de E1 à E8") }
+            }
+            Command::EffectSpeed { value } => {
+                if *value <= 100 { Ok(()) } else { err("vitesse hors de 0 à 100") }
+            }
+            Command::SetPositions { positions } => {
+                if positions.iter().flat_map(|p| p.values.values()).all(PanTilt::is_valid) { Ok(()) } else { err("position hors de 0 à 1") }
+            }
+            Command::PositionXy { pan, tilt, .. } => {
+                if (PanTilt { pan: *pan, tilt: *tilt }).is_valid() { Ok(()) } else { err("position hors de 0 à 1") }
+            }
+            Command::Blackout { .. }
+            | Command::Clear
+            | Command::EffectStopAll
+            | Command::EffectStack { .. }
+            | Command::Tap
+            | Command::PositionRecall { .. } => Ok(()),
         }
     }
 }
 
+/// Valeur 0..=1 d'une forme à la phase `p` (0..1). Chenillard et aléatoire sont traités à part.
+fn wave(shape: Shape, p: f64) -> f32 {
+    use std::f64::consts::TAU;
+    (match shape {
+        Shape::Flash => {
+            if p < 0.5 { 1.0 } else { 0.0 }
+        }
+        Shape::Triangle => 1.0 - (2.0 * p - 1.0).abs(),
+        Shape::RampUp => p,
+        Shape::RampDown => 1.0 - p,
+        Shape::Fixed => 1.0,
+        // Sinus, et figures pan/tilt appliquées à l'intensité ou à la couleur.
+        _ => 0.5 - 0.5 * (TAU * p).cos(),
+    }) as f32
+}
+
+/// Valeur pseudo-aléatoire déterministe dans 0..1 pour (cycle, projecteur).
+fn noise(cycle: i64, i: usize) -> f32 {
+    let mut z = (cycle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+fn mix(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k.clamp(0.0, 1.0)).round() as u8;
+    Rgb::new(l(a.r, b.r), l(a.g, b.g), l(a.b, b.b))
+}
+
 /// Rôle d'une colonne de la surface.
-/// shortcut: disposition fixe — page 1 : un groupe par colonne (ordre du patch), colonnes restantes = mémoires ;
+/// shortcut: disposition fixe — page 1 : les 6 premiers groupes (ordre du patch), colonnes restantes = mémoires ;
 /// pages 2 à 20 : 8 colonnes de mémoires. La disposition éditable (S23) viendra plus tard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnRole {
@@ -121,7 +201,7 @@ pub enum ColumnRole {
 }
 
 pub fn column_role(patch: &Patch, page: u8, col: u8) -> ColumnRole {
-    let n = patch.groups.len().min(COLUMNS as usize);
+    let n = patch.groups.len().min(SURFACE_GROUPS);
     if page == 1 && (col as usize) <= n {
         ColumnRole::Group(col as usize - 1)
     } else {
@@ -170,6 +250,24 @@ pub struct FixtureView {
     pub color: Rgb,
     /// 0..=1 après master et noir.
     pub intensity: f32,
+    /// Position logique 0..=1 après effets (avant inversions et limites du patch).
+    pub pan: f32,
+    pub tilt: f32,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FxSlotView {
+    pub effect_id: Option<String>,
+    pub name: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FxView {
+    pub slots: Vec<FxSlotView>,
+    pub speed: u8,
+    pub bpm: f32,
+    pub stack: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -207,6 +305,7 @@ pub struct SurfaceView {
     pub columns: Vec<ColumnView>,
     pub master: u8,
     pub blackout: bool,
+    pub fx: FxView,
 }
 
 pub struct Output {
@@ -226,6 +325,21 @@ pub struct Engine {
     master: u8,
     blackout: bool,
     seq: u64,
+    effects: HashMap<String, Effect>,
+    fx_slots: Vec<Option<String>>,
+    /// Boutons d'effet allumés, dans l'ordre d'activation.
+    fx_on: Vec<u8>,
+    fx_stack: bool,
+    fx_speed: u8,
+    bpm: f32,
+    /// Temps musical écoulé (en battements), avancé par tick : la phase des effets ne saute pas quand la vitesse change.
+    beats: f64,
+    /// Horloge du moteur (somme des dt) : base déterministe du TAP.
+    clock_ms: u64,
+    taps: Vec<u64>,
+    positions: HashMap<String, Position>,
+    /// Position XY posée par projecteur (LTP) ; absent = centre.
+    pos: HashMap<String, PanTilt>,
 }
 
 impl Default for Engine {
@@ -247,6 +361,47 @@ impl Engine {
             master: 100,
             blackout: false,
             seq: 0,
+            effects: HashMap::new(),
+            fx_slots: vec![None; FX_SLOTS as usize],
+            fx_on: Vec::new(),
+            fx_stack: false,
+            fx_speed: 50,
+            bpm: BPM_DEFAULT,
+            beats: 0.0,
+            clock_ms: 0,
+            taps: Vec::new(),
+            positions: HashMap::new(),
+            pos: HashMap::new(),
+        }
+    }
+
+    fn toggle_effect(&mut self, slot: u8) {
+        if let Some(i) = self.fx_on.iter().position(|&s| s == slot) {
+            self.fx_on.remove(i);
+        } else if self.fx_slots[(slot - 1) as usize].is_some() {
+            if !self.fx_stack {
+                self.fx_on.clear(); // exclusifs par défaut
+            }
+            self.fx_on.push(slot);
+        }
+    }
+
+    /// shortcut: le TAP est daté au tick (pas de 25 ms) ; la moyenne sur 4 intervalles garde l'erreur
+    /// sous ~2 % à 120 BPM. Passer un horodatage dans la commande si un écart se fait sentir.
+    fn tap(&mut self) {
+        let now = self.clock_ms;
+        if self.taps.last().is_some_and(|&t| now.saturating_sub(t) > 2000) {
+            self.taps.clear(); // pause de plus de 2 s : nouvelle mesure
+        }
+        self.taps.push(now);
+        if self.taps.len() > 5 {
+            self.taps.remove(0);
+        }
+        if let (Some(&a), Some(&b)) = (self.taps.first(), self.taps.last()) {
+            let n = self.taps.len() as u64 - 1;
+            if n > 0 && b > a {
+                self.bpm = (60_000.0 * n as f32 / (b - a) as f32).clamp(40.0, 240.0);
+            }
         }
     }
 
@@ -321,7 +476,35 @@ impl Engine {
             Command::SetPatch { patch } => {
                 // Les niveaux des groupes encore présents sont conservés : éditer le patch ne coupe pas la lumière.
                 self.groups.retain(|id, _| patch.groups.iter().any(|g| &g.id == id));
+                self.pos.retain(|id, _| patch.fixtures.iter().any(|f| &f.id == id));
                 self.patch = patch;
+            }
+            Command::SetEffects { effects, slots } => {
+                self.effects = effects.into_iter().map(|e| (e.id.clone(), e)).collect();
+                self.fx_slots = slots;
+                let slots = &self.fx_slots;
+                self.fx_on.retain(|&s| slots[(s - 1) as usize].is_some());
+            }
+            Command::EffectToggle { slot } => self.toggle_effect(slot),
+            Command::EffectStopAll => self.fx_on.clear(),
+            Command::EffectSpeed { value } => self.fx_speed = value,
+            Command::EffectStack { on } => {
+                self.fx_stack = on;
+                if !on && self.fx_on.len() > 1 {
+                    self.fx_on.drain(..self.fx_on.len() - 1); // repasser en exclusif garde le dernier lancé
+                }
+            }
+            Command::Tap => self.tap(),
+            Command::SetPositions { positions } => self.positions = positions.into_iter().map(|p| (p.id.clone(), p)).collect(),
+            Command::PositionXy { fixtures, pan, tilt } => {
+                for id in fixtures.into_iter().filter(|id| self.patch.fixtures.iter().any(|f| &f.id == id)) {
+                    self.pos.insert(id, PanTilt { pan, tilt });
+                }
+            }
+            Command::PositionRecall { id } => {
+                if let Some(p) = self.positions.get(&id) {
+                    self.pos.extend(p.values.iter().map(|(k, v)| (k.clone(), *v)));
+                }
             }
             Command::SetMemories { memories } => {
                 self.memories = memories.into_iter().map(|m| ((m.page, m.col, m.row), m)).collect();
@@ -381,6 +564,8 @@ impl Engine {
                     st.color_seq = 0;
                 }
                 self.active.clear();
+                self.fx_on.clear();
+                self.pos.clear();
             }
             Command::PageSet { page } => self.page = page,
         }
@@ -395,6 +580,31 @@ impl Engine {
             a.weight = if a.target > a.weight { (a.weight + step).min(a.target) } else { (a.weight - step).max(a.target) };
         }
         self.active.retain(|a| a.target > 0.0 || a.weight > 0.0);
+        self.clock_ms += dt_ms as u64;
+        let mult = 2f64.powf((self.fx_speed as f64 - 50.0) / 25.0);
+        self.beats += dt_ms as f64 / 60_000.0 * self.bpm as f64 * mult;
+
+        // Couche 6 : pour chaque couche d'effet active, rang et nombre de projecteurs ciblés.
+        let order: Vec<&str> = self.patch.fixtures.iter().map(|f| f.id.as_str()).collect();
+        type Ranks<'a> = HashMap<&'a str, (usize, usize)>;
+        let layers: Vec<(&luma_model::EffectLayer, Ranks)> = self
+            .fx_on
+            .iter()
+            .filter_map(|&s| self.fx_slots[(s - 1) as usize].as_ref().and_then(|id| self.effects.get(id)))
+            .flat_map(|e| e.layers.iter())
+            .map(|l| {
+                let ids: Vec<&str> = match &l.target {
+                    Target::All => order.clone(),
+                    Target::Even => order.iter().skip(1).step_by(2).copied().collect(),
+                    Target::Odd => order.iter().step_by(2).copied().collect(),
+                    Target::Group { id } => {
+                        self.patch.groups.iter().find(|g| &g.id == id).map(|g| g.members.iter().map(String::as_str).collect()).unwrap_or_default()
+                    }
+                };
+                let n = ids.len();
+                (l, ids.into_iter().enumerate().map(|(i, id)| (id, (i, n))).collect())
+            })
+            .collect();
 
         let mut frame = DmxFrame::default();
         let mut views = Vec::with_capacity(self.patch.fixtures.len());
@@ -432,9 +642,47 @@ impl Engine {
                     }
                 }
             }
+            // Couche 4 : position XY posée (LTP), centre par défaut.
+            let PanTilt { mut pan, mut tilt } = self.pos.get(&fx.id).copied().unwrap_or(PanTilt::CENTER);
+            // Couche 6 : effets. Intensité multipliée, couleur et position remplacées ou décalées.
+            for (l, targets) in &layers {
+                let Some(&(i, n)) = targets.get(fx.id.as_str()) else { continue };
+                let dir = if l.reverse { -1.0 } else { 1.0 };
+                let t = self.beats * l.rate as f64;
+                let p = (t - dir * l.spread as f64 / 100.0 * i as f64 / n as f64).rem_euclid(1.0);
+                let w = match l.shape {
+                    Shape::Chase => {
+                        let k = ((t.rem_euclid(1.0) * n as f64) as usize).min(n - 1);
+                        let k = if l.reverse { n - 1 - k } else { k };
+                        if k == i { 1.0 } else { 0.0 }
+                    }
+                    Shape::Random => noise(t.floor() as i64, i),
+                    s => wave(s, p),
+                };
+                let amp = l.amp as f32 / 100.0;
+                match l.attr {
+                    FxAttr::Dimmer => {
+                        let v = (l.min as f32 + (l.max - l.min) as f32 * w) / 100.0;
+                        level *= 1.0 - amp * (1.0 - v);
+                    }
+                    FxAttr::Color => color = mix(color, mix(l.color1, l.color2, w), amp),
+                    FxAttr::Position => {
+                        let a = std::f64::consts::TAU * p;
+                        let (dx, dy) = match l.shape {
+                            Shape::Circle => (a.sin(), a.cos()),
+                            Shape::Eight => (a.sin(), (2.0 * a).sin()),
+                            Shape::TiltSwing => (0.0, a.sin()),
+                            Shape::PanSwing => (a.sin(), 0.0),
+                            _ => (2.0 * w as f64 - 1.0, 0.0),
+                        };
+                        pan = (pan + amp * 0.5 * dx as f32).clamp(0.0, 1.0);
+                        tilt = (tilt + amp * 0.5 * dy as f32).clamp(0.0, 1.0);
+                    }
+                }
+            }
             // Couche 8 : master et noir.
             let intensity = level * global;
-            views.push(FixtureView { id: fx.id.clone(), color, intensity });
+            views.push(FixtureView { id: fx.id.clone(), color, intensity, pan, tilt });
 
             let Some(mode) = self.patch.profile(&fx.profile_id).and_then(|p| p.mode(&fx.mode_name)) else { continue };
             let has_dimmer = mode.channels.iter().any(|c| c.attr == Attr::Dimmer);
@@ -442,6 +690,10 @@ impl Engine {
             let has_white = mode.channels.iter().any(|c| c.attr == Attr::White);
             // RGB → RGBW : la part commune des trois primaires passe sur le blanc.
             let w = if has_white { lit.r.min(lit.g).min(lit.b) } else { 0 };
+            // Position machine (swap, inversions, limites) sur 16 bits : canal grossier + canal fin.
+            let (mp, mt) = fx.settings.map(pan, tilt);
+            let p16 = (mp * 65535.0).round() as u16;
+            let t16 = (mt * 65535.0).round() as u16;
             let uni = &mut frame.0[(fx.universe - 1) as usize];
             for (i, ch) in mode.channels.iter().enumerate() {
                 let v = match ch.attr {
@@ -450,6 +702,19 @@ impl Engine {
                     Attr::Green => lit.g - w,
                     Attr::Blue => lit.b - w,
                     Attr::White => w,
+                    Attr::Pan => (p16 >> 8) as u8,
+                    Attr::PanFine => p16 as u8,
+                    Attr::Tilt => (t16 >> 8) as u8,
+                    Attr::TiltFine => t16 as u8,
+                    // Roue : le créneau le plus proche de la couleur demandée.
+                    Attr::ColorWheel => ch
+                        .slots
+                        .iter()
+                        .min_by_key(|s| {
+                            let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
+                            d(s.color.r, color.r) + d(s.color.g, color.g) + d(s.color.b, color.b)
+                        })
+                        .map_or(ch.default, |s| s.value),
                     _ => ch.default,
                 };
                 let slot = &mut uni[(fx.address - 1) as usize + i];
@@ -501,7 +766,18 @@ impl Engine {
                 },
             })
             .collect();
-        SurfaceView { page: self.page, columns, master: self.master, blackout: self.blackout }
+        let fx = FxView {
+            slots: (1..=FX_SLOTS)
+                .map(|s| {
+                    let id = self.fx_slots[(s - 1) as usize].clone();
+                    FxSlotView { name: id.as_ref().and_then(|i| self.effects.get(i)).map(|e| e.name.clone()), effect_id: id, active: self.fx_on.contains(&s) }
+                })
+                .collect(),
+            speed: self.fx_speed,
+            bpm: self.bpm,
+            stack: self.fx_stack,
+        };
+        SurfaceView { page: self.page, columns, master: self.master, blackout: self.blackout, fx }
     }
 
     pub fn patch(&self) -> &Patch {
@@ -527,6 +803,7 @@ pub(crate) mod tests {
             footprint,
             pos2d_x: 0.0,
             pos2d_y: 0.0,
+            settings: Default::default(),
         }
     }
 
@@ -851,6 +1128,253 @@ pub(crate) mod tests {
         assert_eq!(e.tick(25).frame, before);
         e.apply(Command::SetMemories { memories: vec![] }).unwrap();
         assert!(dark(&e.tick(25)));
+    }
+
+    // ---------- Effets (couche 6) et lyres ----------
+
+    use luma_model::{EffectLayer, FixtureSettings, Group, WheelSlot};
+
+    fn layer(attr: FxAttr, shape: Shape) -> EffectLayer {
+        EffectLayer {
+            attr,
+            shape,
+            target: Target::All,
+            rate: 1.0,
+            amp: 100,
+            spread: 0,
+            reverse: false,
+            min: 0,
+            max: 100,
+            color1: Rgb::new(255, 0, 0),
+            color2: Rgb::new(0, 0, 255),
+        }
+    }
+
+    /// E1 = l'effet donné, E2 = un second effet d'intensité fixe à 50 %.
+    fn with_fx(e: &mut Engine, layers: Vec<EffectLayer>) {
+        let a = Effect { id: "a".into(), name: "A".into(), layers, factory: false };
+        let b = Effect { id: "b".into(), name: "B".into(), layers: vec![EffectLayer { min: 50, max: 50, ..layer(FxAttr::Dimmer, Shape::Fixed) }], factory: false };
+        let mut slots = vec![None; 8];
+        slots[0] = Some("a".into());
+        slots[1] = Some("b".into());
+        e.apply(Command::SetEffects { effects: vec![a, b], slots }).unwrap();
+    }
+
+    /// Face (f1 @1, f2 @4) à 100 % en blanc, E1 lancé à 120 BPM (1 temps = 500 ms).
+    fn lit_with_fx(layers: Vec<EffectLayer>) -> Engine {
+        let mut e = engine();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        with_fx(&mut e, layers);
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        e
+    }
+
+    #[test]
+    fn dimmer_effect_follows_its_shape_over_time() {
+        let mut e = lit_with_fx(vec![layer(FxAttr::Dimmer, Shape::Sine)]);
+        assert_eq!(e.tick(0).frame.get(1, 4), 0, "sinus au départ du cycle = minimum");
+        assert_eq!(e.tick(250).frame.get(1, 4), 255, "mi-cycle = maximum");
+        assert_eq!(e.tick(250).frame.get(1, 4), 0, "fin du cycle");
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        assert_eq!(e.tick(100).frame.get(1, 4), 255, "effet arrêté : retour à l'état du dessous");
+    }
+
+    #[test]
+    fn dim_effect_needs_color() {
+        let mut e = engine(); // aucun groupe monté
+        with_fx(&mut e, vec![layer(FxAttr::Dimmer, Shape::Fixed)]);
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        assert!(dark(&e.tick(25)), "un effet d'intensité multiplie : rien sous lui, rien de visible");
+    }
+
+    #[test]
+    fn spread_offsets_phase_across_fixtures() {
+        let mut e = lit_with_fx(vec![EffectLayer { spread: 50, target: Target::Group { id: "grp-A".into() }, ..layer(FxAttr::Dimmer, Shape::Flash) }]);
+        let o = e.tick(0);
+        // f1 (rang 0) en phase 0 → allumé ; f2 (rang 1 sur 2) décalé d'un quart de cycle en arrière → phase 0,75 → éteint.
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 4)), (255, 0));
+    }
+
+    #[test]
+    fn chase_lights_one_fixture_at_a_time_in_order() {
+        let mut e = lit_with_fx(vec![EffectLayer { target: Target::Group { id: "grp-A".into() }, ..layer(FxAttr::Dimmer, Shape::Chase) }]);
+        let o = e.tick(0);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 4)), (255, 0));
+        let o = e.tick(250);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 4)), (0, 255));
+    }
+
+    #[test]
+    fn targets_even_and_odd_follow_patch_order() {
+        let mut e = engine();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap(); // f1, f2
+        e.apply(Command::Fader { col: 3, value: 100 }).unwrap(); // f3
+        with_fx(&mut e, vec![EffectLayer { target: Target::Even, min: 0, max: 0, ..layer(FxAttr::Dimmer, Shape::Fixed) }]);
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        let o = e.tick(25);
+        assert!(o.fixtures[0].intensity == 1.0 && o.fixtures[1].intensity == 0.0 && o.fixtures[2].intensity == 1.0, "seul le 2e est visé");
+    }
+
+    #[test]
+    fn effects_are_exclusive_unless_stacked() {
+        let mut e = lit_with_fx(vec![layer(FxAttr::Dimmer, Shape::Fixed)]);
+        e.apply(Command::EffectToggle { slot: 2 }).unwrap();
+        let s = e.surface().fx;
+        assert!(!s.slots[0].active && s.slots[1].active, "lancer E2 arrête E1");
+        assert_eq!(e.tick(25).frame.get(1, 4), 128);
+        e.apply(Command::EffectStack { on: true }).unwrap();
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        assert!(e.surface().fx.slots.iter().take(2).all(|s| s.active), "superposés");
+        e.apply(Command::EffectStopAll).unwrap();
+        assert!(e.surface().fx.slots.iter().all(|s| !s.active));
+        e.apply(Command::EffectToggle { slot: 5 }).unwrap(); // bouton vide : rien
+        assert!(e.surface().fx.slots.iter().all(|s| !s.active));
+    }
+
+    #[test]
+    fn global_speed_scales_effect_time() {
+        let mut e = lit_with_fx(vec![layer(FxAttr::Dimmer, Shape::Sine)]);
+        e.apply(Command::EffectSpeed { value: 75 }).unwrap(); // ×2 : un cycle en 250 ms
+        e.tick(0);
+        assert_eq!(e.tick(125).frame.get(1, 4), 255);
+    }
+
+    #[test]
+    fn tap_tempo_averages_intervals() {
+        let mut e = engine();
+        for _ in 0..4 {
+            e.apply(Command::Tap).unwrap();
+            e.tick(400);
+        }
+        assert!((e.surface().fx.bpm - 150.0).abs() < 0.01, "{}", e.surface().fx.bpm);
+        e.tick(3000); // longue pause : la mesure suivante repart de zéro
+        e.apply(Command::Tap).unwrap();
+        e.tick(500);
+        e.apply(Command::Tap).unwrap();
+        assert!((e.surface().fx.bpm - 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn color_effect_replaces_color_at_full_amp() {
+        let mut e = lit_with_fx(vec![layer(FxAttr::Color, Shape::Flash)]);
+        let o = e.tick(0);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 3)), (0, 255), "phase 0 de Flash : couleur 2");
+        let o = e.tick(250);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 3)), (255, 0), "puis couleur 1");
+    }
+
+    /// Une lyre 16 bits (10 canaux) @20, groupe G.
+    fn mover_engine(settings: FixtureSettings) -> Engine {
+        let mut p = sample_patch();
+        let mode = p.profiles.iter().find(|x| x.id == "generic-mover").unwrap().modes[1].name.clone();
+        p.fixtures.push(Fixture { mode_name: mode, footprint: 10, settings, ..fixture("m1", "generic-mover", 10, 20) });
+        p.groups.push(Group { id: "grp-G".into(), code: "G".into(), name: "Lyres".into(), sort_order: 6, max_level: 100, members: vec!["m1".into()] });
+        let mut e = Engine::new();
+        e.apply(Command::SetPatch { patch: p }).unwrap();
+        e
+    }
+
+    #[test]
+    fn mover_defaults_to_center_with_open_shutter() {
+        let mut e = mover_engine(FixtureSettings::default());
+        let o = e.tick(25);
+        assert_eq!([o.frame.get(1, 20), o.frame.get(1, 21), o.frame.get(1, 22)], [128, 0, 128], "pan/tilt au centre");
+        assert_eq!(o.frame.get(1, 29), 255, "obturateur ouvert");
+    }
+
+    #[test]
+    fn position_xy_is_16_bit_and_respects_invert_and_limits() {
+        let mut e = mover_engine(FixtureSettings { invert_tilt: true, pan_min: 0, pan_max: 50, ..Default::default() });
+        e.apply(Command::PositionXy { fixtures: vec!["m1".into()], pan: 1.0, tilt: 0.25 }).unwrap();
+        let o = e.tick(25);
+        let pan = (o.frame.get(1, 20) as u16) << 8 | o.frame.get(1, 21) as u16;
+        let tilt = (o.frame.get(1, 22) as u16) << 8 | o.frame.get(1, 23) as u16;
+        assert_eq!(pan, 32768, "pan plein = limite haute (50 %)");
+        assert_eq!(tilt, 49151, "tilt 25 % inversé = 75 %");
+        assert!(e.apply(Command::PositionXy { fixtures: vec![], pan: 1.5, tilt: 0.0 }).is_err());
+    }
+
+    #[test]
+    fn positions_recall_and_clear_recenters() {
+        let mut e = mover_engine(FixtureSettings::default());
+        let pos = Position { id: "p1".into(), name: "Public".into(), values: [("m1".to_string(), PanTilt { pan: 0.0, tilt: 1.0 })].into_iter().collect() };
+        e.apply(Command::SetPositions { positions: vec![pos] }).unwrap();
+        e.apply(Command::PositionRecall { id: "p1".into() }).unwrap();
+        let o = e.tick(25);
+        assert_eq!((o.frame.get(1, 20), o.frame.get(1, 22)), (0, 255));
+        e.apply(Command::Clear).unwrap();
+        assert_eq!(e.tick(25).frame.get(1, 20), 128);
+    }
+
+    #[test]
+    fn circle_effect_moves_mover_around_its_position() {
+        let mut e = mover_engine(FixtureSettings::default());
+        with_fx(&mut e, vec![EffectLayer { target: Target::Group { id: "grp-G".into() }, amp: 50, ..layer(FxAttr::Position, Shape::Circle) }]);
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        let v = e.tick(0).fixtures.into_iter().find(|f| f.id == "m1").unwrap();
+        assert!((v.pan - 0.5).abs() < 1e-4 && (v.tilt - 0.75).abs() < 1e-4, "départ en haut du cercle : {v:?}");
+        let v = e.tick(125).fixtures.into_iter().find(|f| f.id == "m1").unwrap();
+        assert!((v.pan - 0.75).abs() < 1e-4 && (v.tilt - 0.5).abs() < 1e-4, "un quart de tour : {v:?}");
+    }
+
+    #[test]
+    fn color_wheel_picks_nearest_slot() {
+        let mut p = sample_patch();
+        let slot = |value, color, name: &str| WheelSlot { value, color, name: name.into() };
+        p.profiles.push(luma_model::Profile {
+            id: "wheel".into(),
+            manufacturer: "Test".into(),
+            model: "Roue".into(),
+            kind: "spot".into(),
+            source: "user".into(),
+            source_license: None,
+            modes: vec![luma_model::Mode {
+                name: "2".into(),
+                channels: vec![
+                    luma_model::ChannelDef { attr: Attr::Dimmer, name: "D".into(), default: 0, slots: vec![] },
+                    luma_model::ChannelDef {
+                        attr: Attr::ColorWheel,
+                        name: "Roue".into(),
+                        default: 0,
+                        slots: vec![slot(0, Rgb::WHITE, "Blanc"), slot(20, Rgb::new(255, 0, 0), "Rouge"), slot(40, Rgb::new(0, 0, 255), "Bleu")],
+                    },
+                ],
+            }],
+        });
+        p.fixtures.push(Fixture { mode_name: "2".into(), ..fixture("w", "generic-dimmer", 2, 30) });
+        p.fixtures.last_mut().unwrap().profile_id = "wheel".into();
+        p.groups[0].members.push("w".into());
+        let mut e = Engine::new();
+        e.apply(Command::SetPatch { patch: p }).unwrap();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        e.apply(Command::PadPress { col: 1, row: 7 }).unwrap(); // violet (160,0,255) → bleu le plus proche
+        assert_eq!(e.tick(25).frame.get(1, 31), 40);
+    }
+
+    #[test]
+    fn groups_g_and_h_do_not_take_memory_columns() {
+        let e = mover_engine(FixtureSettings::default());
+        assert_eq!(e.surface().columns[6].role, RoleView::Memory, "G n'occupe pas la colonne 7");
+    }
+
+    #[test]
+    fn invalid_effects_are_refused() {
+        let mut e = engine();
+        let good = Effect { id: "a".into(), name: "A".into(), layers: vec![layer(FxAttr::Dimmer, Shape::Sine)], factory: false };
+        assert!(e.apply(Command::SetEffects { effects: vec![good.clone()], slots: vec![None; 7] }).is_err(), "8 boutons exigés");
+        let mut slots = vec![None; 8];
+        slots[0] = Some("inconnu".into());
+        assert!(e.apply(Command::SetEffects { effects: vec![good], slots }).is_err());
+        assert!(e.apply(Command::EffectToggle { slot: 9 }).is_err());
+    }
+
+    #[test]
+    fn effect_stream_is_deterministic() {
+        let run = || {
+            let mut e = lit_with_fx(vec![EffectLayer { spread: 30, ..layer(FxAttr::Dimmer, Shape::Random) }]);
+            (0..40).map(|_| e.tick(25).frame).collect::<Vec<_>>()
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]

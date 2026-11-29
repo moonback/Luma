@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, ArtNode, Command, MemBehavior, Memory, MidiPorts, MidiStatus, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
+import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -34,9 +34,35 @@ export interface EngineLink {
   memoryRecord(page: number, col: number, row: number): Promise<Memory[]>;
   memoryUpdate(page: number, col: number, row: number, change: { name?: string; behavior?: MemBehavior; fadeMs?: number }): Promise<Memory[]>;
   memoryDelete(page: number, col: number, row: number): Promise<Memory[]>;
+  // Lot 7 : bibliothèque et patch
+  pickFile(kind: "qxf" | "lumapatch"): Promise<string | null>;
+  pickPatchSavePath(suggested: string): Promise<string | null>;
+  importQxf(path: string): Promise<Profile>;
+  patchUndo(): Promise<PatchView>;
+  patchRedo(): Promise<PatchView>;
+  patchDuplicate(ids: string[]): Promise<PatchView>;
+  patchRename(ids: string[], base: string): Promise<PatchView>;
+  groupAdd(name: string): Promise<PatchView>;
+  groupRename(id: string, name: string): Promise<PatchView>;
+  groupDelete(id: string): Promise<PatchView>;
+  patchExport(path: string): Promise<void>;
+  patchImport(path: string): Promise<PatchView>;
+  // Lot 8 : effets et lyres
+  effects(): Promise<EffectsState>;
+  effectSave(effect: Effect): Promise<EffectsState>;
+  effectDelete(id: string): Promise<EffectsState>;
+  effectSlotSet(slot: number, effectId: string | null): Promise<EffectsState>;
+  effectsRestoreFactory(): Promise<EffectsState>;
+  positions(): Promise<Position[]>;
+  positionRecord(name: string, fixtures: string[]): Promise<Position[]>;
+  positionDelete(id: string): Promise<Position[]>;
 }
 
 const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
+const FILE_FILTERS = {
+  qxf: [{ name: "Projecteur QLC+", extensions: ["qxf"] }],
+  lumapatch: [{ name: "Patch Luma", extensions: ["lumapatch"] }],
+};
 
 async function tauriLink(): Promise<EngineLink> {
   const { invoke, Channel } = await import("@tauri-apps/api/core");
@@ -87,6 +113,26 @@ async function tauriLink(): Promise<EngineLink> {
     memoryUpdate: (page, col, row, c) =>
       invoke("memory_update", { page, col, row, name: c.name ?? null, behavior: c.behavior ?? null, fadeMs: c.fadeMs ?? null }),
     memoryDelete: (page, col, row) => invoke("memory_delete", { page, col, row }),
+    pickFile: async (kind) => (await dialog.open({ multiple: false, directory: false, filters: FILE_FILTERS[kind] })) as string | null,
+    pickPatchSavePath: async (suggested) => await dialog.save({ defaultPath: `${suggested}.lumapatch`, filters: FILE_FILTERS.lumapatch }),
+    importQxf: (path) => invoke("library_import_qxf", { path }),
+    patchUndo: () => invoke("patch_undo"),
+    patchRedo: () => invoke("patch_redo"),
+    patchDuplicate: (ids) => invoke("patch_duplicate", { ids }),
+    patchRename: (ids, base) => invoke("patch_rename", { ids, base }),
+    groupAdd: (name) => invoke("group_add", { name }),
+    groupRename: (id, name) => invoke("group_rename", { id, name }),
+    groupDelete: (id) => invoke("group_delete", { id }),
+    patchExport: (path) => invoke("patch_export", { path }),
+    patchImport: (path) => invoke("patch_import", { path }),
+    effects: () => invoke("effects_get"),
+    effectSave: (effect) => invoke("effect_save", { effect }),
+    effectDelete: (id) => invoke("effect_delete", { id }),
+    effectSlotSet: (slot, effectId) => invoke("effect_slot_set", { slot, effectId }),
+    effectsRestoreFactory: () => invoke("effects_restore_factory"),
+    positions: () => invoke("positions_list"),
+    positionRecord: (name, fixtures) => invoke("position_record", { name, fixtures }),
+    positionDelete: (id) => invoke("position_delete", { id }),
   };
 }
 

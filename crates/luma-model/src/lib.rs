@@ -23,8 +23,21 @@ pub enum Attr {
     PanFine,
     Tilt,
     TiltFine,
+    /// Roue de couleurs indexée : la couleur demandée est remplacée par le créneau le plus proche.
+    ColorWheel,
+    Gobo,
+    /// Obturateur : reste sur sa valeur par défaut (« ouvert » pour les profils importés).
+    Shutter,
     /// Canal non interprété : reste à sa valeur par défaut.
     Special,
+}
+
+/// Créneau d'une roue de couleurs : valeur DMX à envoyer pour obtenir cette couleur.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct WheelSlot {
+    pub value: u8,
+    pub color: Rgb,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -33,6 +46,10 @@ pub struct ChannelDef {
     pub name: String,
     #[serde(default)]
     pub default: u8,
+    /// Créneaux de roue de couleurs (vide pour les autres attributs).
+    /// shortcut: rangés dans le canal (colonne `modes`) et non dans `profiles.wheels` ; à déplacer si les gobos s'y ajoutent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<WheelSlot>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -72,6 +89,47 @@ pub struct Fixture {
     pub footprint: u16,
     pub pos2d_x: f32,
     pub pos2d_y: f32,
+    #[serde(default)]
+    pub settings: FixtureSettings,
+}
+
+/// Réglages lyre d'un projecteur (colonne `fixtures.settings`). Limites en % de la course totale.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct FixtureSettings {
+    pub invert_pan: bool,
+    pub invert_tilt: bool,
+    /// Pan et tilt échangés (lyre montée de côté).
+    pub swap: bool,
+    pub pan_min: u8,
+    pub pan_max: u8,
+    pub tilt_min: u8,
+    pub tilt_max: u8,
+}
+
+impl Default for FixtureSettings {
+    fn default() -> Self {
+        Self { invert_pan: false, invert_tilt: false, swap: false, pan_min: 0, pan_max: 100, tilt_min: 0, tilt_max: 100 }
+    }
+}
+
+impl FixtureSettings {
+    pub fn is_valid(&self) -> bool {
+        self.pan_min < self.pan_max && self.pan_max <= 100 && self.tilt_min < self.tilt_max && self.tilt_max <= 100
+    }
+
+    /// Position logique (0..=1, 0,5 = centre) → position machine : swap, inversions, puis limites.
+    pub fn map(&self, pan: f32, tilt: f32) -> (f32, f32) {
+        let (mut p, mut t) = if self.swap { (tilt, pan) } else { (pan, tilt) };
+        if self.invert_pan {
+            p = 1.0 - p;
+        }
+        if self.invert_tilt {
+            t = 1.0 - t;
+        }
+        let lim = |x: f32, lo: u8, hi: u8| lo as f32 / 100.0 + x.clamp(0.0, 1.0) * (hi as f32 - lo as f32) / 100.0;
+        (lim(p, self.pan_min, self.pan_max), lim(t, self.tilt_min, self.tilt_max))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -103,6 +161,8 @@ pub enum PatchError {
     UnknownMode { fixture: String, mode: String },
     FootprintMismatch { fixture: String, expected: u16, got: u16 },
     UnknownMember { group: String, fixture: String },
+    Settings { fixture: String },
+    GroupCode { code: String },
 }
 
 impl fmt::Display for PatchError {
@@ -117,6 +177,8 @@ impl fmt::Display for PatchError {
                 write!(f, "« {fixture} » : le mode a {expected} canaux, le patch en déclare {got}")
             }
             Self::UnknownMember { group, fixture } => write!(f, "groupe {group} : projecteur inconnu {fixture}"),
+            Self::Settings { fixture } => write!(f, "« {fixture} » : limites pan/tilt invalides (min < max ≤ 100)"),
+            Self::GroupCode { code } => write!(f, "groupe {code} : code invalide ou en double (A à H)"),
         }
     }
 }
@@ -149,6 +211,16 @@ impl Patch {
                 .ok_or_else(|| PatchError::UnknownMode { fixture: name.clone(), mode: fx.mode_name.clone() })?;
             if m.channels.len() as u16 != fx.footprint {
                 return Err(PatchError::FootprintMismatch { fixture: name, expected: m.channels.len() as u16, got: fx.footprint });
+            }
+            if !fx.settings.is_valid() {
+                return Err(PatchError::Settings { fixture: name });
+            }
+        }
+        let mut codes = std::collections::HashSet::new();
+        for g in &self.groups {
+            let letter = g.code.len() == 1 && ("A"..="H").contains(&g.code.as_str());
+            if !(letter || g.code.starts_with("fam:")) || !codes.insert(g.code.as_str()) {
+                return Err(PatchError::GroupCode { code: g.code.clone() });
             }
         }
         for g in &self.groups {
@@ -239,6 +311,143 @@ impl Memory {
     }
 }
 
+/// Forme d'une couche d'effet. Les quatre dernières sont des figures pan/tilt.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Sine,
+    Flash,
+    Triangle,
+    RampUp,
+    RampDown,
+    /// Un par un : un seul projecteur allumé à la fois.
+    Chase,
+    Random,
+    Fixed,
+    Circle,
+    Eight,
+    PanSwing,
+    TiltSwing,
+}
+
+/// Ce que module une couche.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum FxAttr {
+    Dimmer,
+    Color,
+    Position,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    All,
+    /// Rang pair dans l'ordre du patch (2e, 4e…).
+    Even,
+    Odd,
+    Group { id: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct EffectLayer {
+    pub attr: FxAttr,
+    pub shape: Shape,
+    pub target: Target,
+    /// Cycles par temps : 1 = un cycle par battement du tempo.
+    pub rate: f32,
+    /// Amplitude 0..=100 (pour la position : 100 = demi-course).
+    pub amp: u8,
+    /// Décalage de phase réparti sur les projecteurs ciblés, 0..=100 % d'un cycle.
+    pub spread: u8,
+    #[serde(default)]
+    pub reverse: bool,
+    /// Bornes de l'intensité modulée, 0..=100.
+    pub min: u8,
+    pub max: u8,
+    pub color1: Rgb,
+    pub color2: Rgb,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Effect {
+    pub id: String,
+    pub name: String,
+    pub layers: Vec<EffectLayer>,
+    #[serde(default)]
+    pub factory: bool,
+}
+
+impl Effect {
+    pub fn check(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("un effet doit avoir un nom".into());
+        }
+        if self.layers.is_empty() || self.layers.len() > 8 {
+            return Err(format!("« {} » : de 1 à 8 couches", self.name));
+        }
+        for l in &self.layers {
+            if !(l.rate.is_finite() && (0.0625..=16.0).contains(&l.rate)) {
+                return Err(format!("« {} » : vitesse hors de 1/16 à 16 cycles par temps", self.name));
+            }
+            if l.amp > 100 || l.spread > 100 || l.min > l.max || l.max > 100 {
+                return Err(format!("« {} » : amplitude, décalage ou min/max hors de 0 à 100", self.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct PanTilt {
+    /// 0..=1, 0,5 = centre.
+    pub pan: f32,
+    pub tilt: f32,
+}
+
+impl PanTilt {
+    pub const CENTER: PanTilt = PanTilt { pan: 0.5, tilt: 0.5 };
+    pub fn is_valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.pan) && (0.0..=1.0).contains(&self.tilt)
+    }
+}
+
+/// Preset de position des lyres (table `positions`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Position {
+    pub id: String,
+    pub name: String,
+    pub values: std::collections::BTreeMap<String, PanTilt>,
+}
+
+/// Effets d'usine écrits pour Luma, rangés sur E1 à E8 dans un show neuf.
+pub fn factory_effects() -> Vec<Effect> {
+    let layer = |attr, shape, rate: f32, spread: u8| EffectLayer {
+        attr,
+        shape,
+        target: Target::All,
+        rate,
+        amp: 100,
+        spread,
+        reverse: false,
+        min: 0,
+        max: 100,
+        color1: Rgb::new(255, 0, 0),
+        color2: Rgb::new(0, 64, 255),
+    };
+    let fx = |slug: &str, name: &str, layers: Vec<EffectLayer>| Effect { id: format!("fx-usine-{slug}"), name: name.into(), layers, factory: true };
+    vec![
+        fx("respiration", "Respiration", vec![EffectLayer { min: 20, ..layer(FxAttr::Dimmer, Shape::Sine, 0.25, 0) }]),
+        fx("vague", "Vague", vec![layer(FxAttr::Dimmer, Shape::Sine, 0.5, 100)]),
+        fx("chenillard", "Chenillard", vec![layer(FxAttr::Dimmer, Shape::Chase, 1.0, 0)]),
+        fx("stroboscope", "Stroboscope", vec![layer(FxAttr::Dimmer, Shape::Flash, 4.0, 0)]),
+        fx("scintillement", "Scintillement", vec![EffectLayer { min: 30, ..layer(FxAttr::Dimmer, Shape::Random, 2.0, 0) }]),
+        fx("bicolore", "Bicolore", vec![layer(FxAttr::Color, Shape::Flash, 0.5, 50)]),
+        fx("cercle", "Cercle", vec![EffectLayer { amp: 40, ..layer(FxAttr::Position, Shape::Circle, 0.25, 0) }]),
+        fx("balancier", "Balancier", vec![EffectLayer { amp: 50, ..layer(FxAttr::Position, Shape::PanSwing, 0.25, 50) }]),
+    ]
+}
+
 /// Une trame complète : 4 univers × 512 canaux (index 0 = univers 1, canal 1).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DmxFrame(pub Box<[[u8; 512]; 4]>);
@@ -306,7 +515,11 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 fn ch(attr: Attr, name: &str) -> ChannelDef {
-    ChannelDef { attr, name: name.into(), default: 0 }
+    ChannelDef { attr, name: name.into(), default: 0, slots: vec![] }
+}
+
+fn chd(attr: Attr, name: &str, default: u8) -> ChannelDef {
+    ChannelDef { default, ..ch(attr, name) }
 }
 
 /// Profils génériques écrits pour Luma (pas issus d'une bibliothèque tierce).
@@ -336,6 +549,41 @@ pub fn builtin_profiles() -> Vec<Profile> {
             vec![m("4 canaux", vec![ch(Attr::Red, "Rouge"), ch(Attr::Green, "Vert"), ch(Attr::Blue, "Bleu"), ch(Attr::White, "Blanc")])],
         ),
         p("generic-dimmer", "Gradateur", "dimmer", vec![m("1 canal", vec![ch(Attr::Dimmer, "Intensité")])]),
+        p(
+            "generic-mover",
+            "Lyre wash RGBW",
+            "moving_head",
+            vec![
+                m(
+                    "8 canaux",
+                    vec![
+                        chd(Attr::Pan, "Pan", 128),
+                        chd(Attr::Tilt, "Tilt", 128),
+                        ch(Attr::Dimmer, "Intensité"),
+                        ch(Attr::Red, "Rouge"),
+                        ch(Attr::Green, "Vert"),
+                        ch(Attr::Blue, "Bleu"),
+                        ch(Attr::White, "Blanc"),
+                        chd(Attr::Shutter, "Obturateur", 255),
+                    ],
+                ),
+                m(
+                    "10 canaux (16 bits)",
+                    vec![
+                        chd(Attr::Pan, "Pan", 128),
+                        ch(Attr::PanFine, "Pan fin"),
+                        chd(Attr::Tilt, "Tilt", 128),
+                        ch(Attr::TiltFine, "Tilt fin"),
+                        ch(Attr::Dimmer, "Intensité"),
+                        ch(Attr::Red, "Rouge"),
+                        ch(Attr::Green, "Vert"),
+                        ch(Attr::Blue, "Bleu"),
+                        ch(Attr::White, "Blanc"),
+                        chd(Attr::Shutter, "Obturateur", 255),
+                    ],
+                ),
+            ],
+        ),
     ]
 }
 
@@ -371,6 +619,7 @@ mod tests {
             footprint,
             pos2d_x: 0.0,
             pos2d_y: 0.0,
+            settings: FixtureSettings::default(),
         }
     }
 
@@ -408,5 +657,49 @@ mod tests {
         assert_eq!(p.overlaps(), vec![("a".into(), "c".into()), ("b".into(), "c".into())]);
         assert_eq!(p.next_free_address(1), 7);
         assert_eq!(p.next_free_address(3), 1);
+    }
+
+    #[test]
+    fn mover_settings_swap_invert_then_limit() {
+        let s = FixtureSettings::default();
+        assert_eq!(s.map(0.25, 0.75), (0.25, 0.75));
+        let s = FixtureSettings { swap: true, invert_pan: true, ..Default::default() };
+        assert_eq!(s.map(0.25, 0.75), (0.25, 0.25), "swap puis inversion du pan machine");
+        let s = FixtureSettings { pan_min: 20, pan_max: 60, ..Default::default() };
+        let (p, _) = s.map(0.5, 0.5);
+        assert!((p - 0.4).abs() < 1e-6, "centre logique = milieu de la plage utile : {p}");
+        assert!((s.map(2.0, 0.0).0 - 0.6).abs() < 1e-6, "jamais au-delà de la limite");
+        assert!(!FixtureSettings { tilt_min: 50, tilt_max: 50, ..Default::default() }.is_valid());
+    }
+
+    #[test]
+    fn group_codes_must_be_a_to_h_and_unique() {
+        let g = |id: &str, code: &str| Group { id: id.into(), code: code.into(), name: "X".into(), sort_order: 9, max_level: 100, members: vec![] };
+        let mut p = patch(vec![]);
+        p.groups.push(g("g", "G"));
+        assert!(p.validate().is_ok());
+        p.groups.push(g("g2", "G"));
+        assert!(matches!(p.validate(), Err(PatchError::GroupCode { .. })));
+        p.groups.pop();
+        p.groups.push(g("i", "I"));
+        assert!(matches!(p.validate(), Err(PatchError::GroupCode { .. })));
+    }
+
+    #[test]
+    fn builtin_mover_is_centered_and_open_by_default() {
+        let mover = builtin_profiles().into_iter().find(|p| p.id == "generic-mover").unwrap();
+        for m in &mover.modes {
+            assert_eq!(m.channels.iter().find(|c| c.attr == Attr::Pan).unwrap().default, 128, "pan au centre");
+            assert_eq!(m.channels.iter().find(|c| c.attr == Attr::Shutter).unwrap().default, 255, "obturateur ouvert");
+        }
+    }
+
+    #[test]
+    fn factory_effects_are_valid_and_eight() {
+        let fx = factory_effects();
+        assert_eq!(fx.len(), 8);
+        assert!(fx.iter().all(|e| e.check().is_ok() && e.factory));
+        let bad = Effect { layers: vec![EffectLayer { rate: 0.0, ..fx[0].layers[0].clone() }], ..fx[0].clone() };
+        assert!(bad.check().is_err());
     }
 }

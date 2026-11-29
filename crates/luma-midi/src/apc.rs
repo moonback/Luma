@@ -155,6 +155,7 @@ mod tests {
             page: 1,
             master: 100,
             blackout: false,
+            fx: luma_engine::Engine::new().surface().fx,
             columns: (1..=8)
                 .map(|col| ColumnView {
                     col,

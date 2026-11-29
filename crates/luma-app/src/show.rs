@@ -8,8 +8,9 @@ use luma_midi::{ApcLink, MidiPorts, MidiStatus};
 use luma_engine::runtime::{self, EngineHandle};
 #[cfg(test)]
 use luma_engine::runtime::Snapshot;
+use crate::library::Library;
 use luma_engine::{Command, Engine};
-use luma_model::{builtin_profiles, Fixture, MemBehavior, MemValue, Memory, Patch, Profile};
+use luma_model::{factory_effects, Attr, Effect, Fixture, Group, MemBehavior, MemValue, Memory, PanTilt, Patch, Position, Profile};
 use luma_store::{new_id, ShowStore};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -77,7 +78,19 @@ pub struct PatchView {
     pub patch: Patch,
     /// Paires de projecteurs dont les canaux se chevauchent (alerte).
     pub overlaps: Vec<(String, String)>,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
+
+/// Effets du show et affectation des boutons E1–E8.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EffectsState {
+    pub effects: Vec<Effect>,
+    pub slots: Vec<Option<String>>,
+}
+
+/// Annuler / rétablir : on garde au plus ce nombre d'états du patch.
+const UNDO_DEPTH: usize = 100;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct AddFixtures {
@@ -102,6 +115,10 @@ pub struct App {
     recovery_dir: Option<PathBuf>,
     /// Une copie attend la décision de l'utilisateur : pas d'autosave tant qu'elle n'est pas traitée.
     recovery_pending: bool,
+    library: Library,
+    /// shortcut: un état = le patch entier (quelques Ko) plutôt qu'un EditOp par modification ; suffisant pour quelques centaines de projecteurs.
+    undo: Vec<Patch>,
+    redo: Vec<Patch>,
 }
 
 impl App {
@@ -110,10 +127,16 @@ impl App {
     pub fn start(settings_path: Option<PathBuf>) -> Result<Self, String> {
         let store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         let mut engine = Engine::new();
-        engine.apply(Command::SetPatch { patch: store.load_patch().map_err(|e| e.to_string())? }).map_err(|e| e.0)?;
+        for cmd in show_commands(&store)? {
+            engine.apply(cmd).map_err(|e| e.0)?;
+        }
         let (sim, _probe) = Simulation::new();
         let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        let library = Library::open(settings_path.as_deref().and_then(Path::parent).map(|d| d.join("library")));
         Ok(Self {
+            library,
+            undo: Vec::new(),
+            redo: Vec::new(),
             store,
             engine: Arc::new(runtime::spawn(engine, Box::new(sim), FPS)),
             current: OutputChoice::Simulation,
@@ -197,6 +220,8 @@ impl App {
         self.store = ShowStore::open_recovered(&copy, info.origin.map(PathBuf::from)).map_err(|e| e.to_string())?;
         self.recovery_pending = false;
         self.reload_engine()?;
+        self.undo.clear();
+        self.redo.clear();
         Ok(self.info())
     }
 
@@ -271,8 +296,9 @@ impl App {
     }
 
     pub fn command(&self, cmd: Command) -> Result<(), String> {
-        if matches!(cmd, Command::SetPatch { .. }) {
-            return Err("le patch se modifie par les commandes de patch".into());
+        // Ce qui appartient au show passe par check → show → moteur → autosave, jamais en direct.
+        if matches!(cmd, Command::SetPatch { .. } | Command::SetMemories { .. } | Command::SetEffects { .. } | Command::SetPositions { .. }) {
+            return Err("cette donnée du show se modifie par ses propres commandes".into());
         }
         self.engine.send(cmd).map_err(|e| e.0)
     }
@@ -286,11 +312,129 @@ impl App {
     }
 
     fn reload_engine(&self) -> Result<(), String> {
-        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
-        let memories = self.store.load_memories().map_err(|e| e.to_string())?;
+        let cmds = show_commands(&self.store)?;
         self.engine.send(Command::Clear).map_err(|e| e.0)?;
-        self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
-        self.engine.send(Command::SetMemories { memories }).map_err(|e| e.0)
+        for cmd in cmds {
+            self.engine.send(cmd).map_err(|e| e.0)?;
+        }
+        Ok(())
+    }
+
+    fn autosave_logged(&mut self) {
+        if let Err(e) = self.autosave() {
+            eprintln!("[luma] sauvegarde automatique impossible : {e}");
+        }
+    }
+
+    // ---------- Effets et positions (lot 8) ----------
+
+    pub fn effects(&self) -> Result<EffectsState, String> {
+        let (effects, slots) = self.store.load_effects().map_err(|e| e.to_string())?;
+        Ok(EffectsState { effects, slots })
+    }
+
+    fn commit_effects(&mut self, effects: Vec<Effect>, slots: Vec<Option<String>>) -> Result<EffectsState, String> {
+        let cmd = Command::SetEffects { effects: effects.clone(), slots: slots.clone() };
+        cmd.check().map_err(|e| e.0)?;
+        if let Some(dup) = effects.iter().enumerate().find(|(i, e)| effects[..*i].iter().any(|o| o.name == e.name)) {
+            return Err(format!("un effet s'appelle déjà « {} »", dup.1.name));
+        }
+        self.store.save_effects(&effects, &slots).map_err(|e| e.to_string())?;
+        self.engine.send(cmd).map_err(|e| e.0)?;
+        self.autosave_logged();
+        self.effects()
+    }
+
+    /// Crée ou remplace un effet (même id). Un effet d'usine modifié reste restaurable.
+    pub fn save_effect(&mut self, mut effect: Effect) -> Result<EffectsState, String> {
+        let EffectsState { mut effects, slots } = self.effects()?;
+        effect.name = effect.name.trim().chars().take(40).collect();
+        if effect.id.is_empty() {
+            effect.id = new_id("fx");
+        }
+        match effects.iter_mut().find(|e| e.id == effect.id) {
+            Some(e) => *e = effect,
+            None => effects.push(effect),
+        }
+        self.commit_effects(effects, slots)
+    }
+
+    pub fn delete_effect(&mut self, id: &str) -> Result<EffectsState, String> {
+        let EffectsState { mut effects, mut slots } = self.effects()?;
+        effects.retain(|e| e.id != id);
+        slots.iter_mut().filter(|s| s.as_deref() == Some(id)).for_each(|s| *s = None);
+        self.commit_effects(effects, slots)
+    }
+
+    pub fn set_effect_slot(&mut self, slot: u8, effect_id: Option<String>) -> Result<EffectsState, String> {
+        if !(1..=8).contains(&slot) {
+            return Err("bouton d'effet hors de E1 à E8".into());
+        }
+        let EffectsState { effects, mut slots } = self.effects()?;
+        slots[slot as usize - 1] = effect_id;
+        self.commit_effects(effects, slots)
+    }
+
+    /// Remet les effets d'usine dans leur état d'origine (et sur un bouton vide s'ils n'en ont plus).
+    /// Les effets personnels ne sont pas touchés.
+    pub fn restore_factory_effects(&mut self) -> Result<EffectsState, String> {
+        let EffectsState { mut effects, mut slots } = self.effects()?;
+        let factory = factory_effects();
+        for f in &factory {
+            // Un effet personnel homonyme cède la place (le nom est unique dans le show).
+            effects.retain(|e| e.id != f.id && e.name != f.name);
+            effects.push(f.clone());
+        }
+        slots.iter_mut().filter(|s| s.as_ref().is_some_and(|id| !effects.iter().any(|e| &e.id == id))).for_each(|s| *s = None);
+        for f in &factory {
+            if !slots.iter().any(|s| s.as_deref() == Some(f.id.as_str()))
+                && let Some(free) = slots.iter_mut().find(|s| s.is_none())
+            {
+                *free = Some(f.id.clone());
+            }
+        }
+        self.commit_effects(effects, slots)
+    }
+
+    pub fn positions(&self) -> Result<Vec<Position>, String> {
+        self.store.load_positions().map_err(|e| e.to_string())
+    }
+
+    fn commit_positions(&mut self, positions: Vec<Position>) -> Result<Vec<Position>, String> {
+        let cmd = Command::SetPositions { positions: positions.clone() };
+        cmd.check().map_err(|e| e.0)?;
+        self.store.save_positions(&positions).map_err(|e| e.to_string())?;
+        self.engine.send(cmd).map_err(|e| e.0)?;
+        self.autosave_logged();
+        self.positions()
+    }
+
+    /// Enregistre la position actuelle (pad XY + effets) des projecteurs donnés ; vide = toutes les lyres.
+    pub fn record_position(&mut self, name: &str, fixtures: &[String]) -> Result<Vec<Position>, String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let movers: Vec<&str> = patch
+            .fixtures
+            .iter()
+            .filter(|f| fixtures.is_empty() || fixtures.contains(&f.id))
+            .filter(|f| patch.profile(&f.profile_id).and_then(|p| p.mode(&f.mode_name)).is_some_and(|m| m.channels.iter().any(|c| matches!(c.attr, Attr::Pan | Attr::Tilt))))
+            .map(|f| f.id.as_str())
+            .collect();
+        if movers.is_empty() {
+            return Err("aucune lyre (canal pan ou tilt) dans la sélection".into());
+        }
+        let snap = self.engine.snapshot();
+        let values = snap.fixtures.iter().filter(|v| movers.contains(&v.id.as_str())).map(|v| (v.id.clone(), PanTilt { pan: v.pan, tilt: v.tilt })).collect();
+        let mut all = self.positions()?;
+        let name = name.trim();
+        let name = if name.is_empty() { format!("Position {}", all.len() + 1) } else { name.chars().take(40).collect() };
+        all.push(Position { id: new_id("pos"), name, values });
+        self.commit_positions(all)
+    }
+
+    pub fn delete_position(&mut self, id: &str) -> Result<Vec<Position>, String> {
+        let mut all = self.positions()?;
+        all.retain(|p| p.id != id);
+        self.commit_positions(all)
     }
 
     pub fn memories(&self) -> Result<Vec<Memory>, String> {
@@ -374,6 +518,8 @@ impl App {
         self.store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
+        self.undo.clear();
+        self.redo.clear();
         Ok(self.info())
     }
 
@@ -382,6 +528,8 @@ impl App {
         self.store = ShowStore::open(path).map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
+        self.undo.clear();
+        self.redo.clear();
         Ok(self.info())
     }
 
@@ -400,22 +548,165 @@ impl App {
 
     pub fn patch(&self) -> Result<PatchView, String> {
         let patch = self.store.load_patch().map_err(|e| e.to_string())?;
-        Ok(PatchView { overlaps: patch.overlaps(), patch })
+        Ok(PatchView { overlaps: patch.overlaps(), patch, can_undo: !self.undo.is_empty(), can_redo: !self.redo.is_empty() })
     }
 
+    /// Profils génériques + « Mes projecteurs ».
     pub fn profiles(&self) -> Vec<Profile> {
-        builtin_profiles()
+        self.library.all()
+    }
+
+    pub fn import_qxf(&mut self, path: &Path) -> Result<Profile, String> {
+        self.library.import_qxf(path)
     }
 
     /// Valide, enregistre dans le show, puis envoie au moteur. En cas d'erreur, rien ne change.
-    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+    fn apply_patch(&mut self, patch: Patch) -> Result<(), String> {
         patch.validate().map_err(|e| e.to_string())?;
         self.store.save_patch(&patch).map_err(|e| e.to_string())?;
         self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
-        if let Err(e) = self.autosave() {
-            eprintln!("[luma] sauvegarde automatique impossible : {e}");
+        self.autosave_logged();
+        Ok(())
+    }
+
+    /// Modification annulable du patch.
+    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+        let before = self.store.load_patch().map_err(|e| e.to_string())?;
+        self.apply_patch(patch)?;
+        self.undo.push(before);
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
         }
+        self.redo.clear();
         self.patch()
+    }
+
+    pub fn undo(&mut self) -> Result<PatchView, String> {
+        let prev = self.undo.pop().ok_or("rien à annuler")?;
+        let now = self.store.load_patch().map_err(|e| e.to_string())?;
+        if let Err(e) = self.apply_patch(prev.clone()) {
+            self.undo.push(prev);
+            return Err(e);
+        }
+        self.redo.push(now);
+        self.patch()
+    }
+
+    pub fn redo(&mut self) -> Result<PatchView, String> {
+        let next = self.redo.pop().ok_or("rien à rétablir")?;
+        let now = self.store.load_patch().map_err(|e| e.to_string())?;
+        if let Err(e) = self.apply_patch(next.clone()) {
+            self.redo.push(next);
+            return Err(e);
+        }
+        self.undo.push(now);
+        self.patch()
+    }
+
+    /// Copie des projecteurs : même modèle, mêmes groupes et réglages, à la suite dans leur univers.
+    pub fn duplicate_fixtures(&mut self, ids: &[String]) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let src: Vec<Fixture> = patch.fixtures.iter().filter(|f| ids.contains(&f.id)).cloned().collect();
+        if src.is_empty() {
+            return Err("sélectionnez au moins un projecteur".into());
+        }
+        let mut order = patch.fixtures.iter().map(|f| f.patch_order).max().unwrap_or(-1);
+        for f in src {
+            order += 1;
+            let id = new_id("fx");
+            let address = patch.next_free_address(f.universe);
+            for g in patch.groups.iter_mut().filter(|g| g.members.contains(&f.id)) {
+                g.members.push(id.clone());
+            }
+            patch.fixtures.push(Fixture {
+                id,
+                name: format!("{} (copie)", f.name).chars().take(60).collect(),
+                patch_order: order,
+                address,
+                pos2d_x: (f.pos2d_x + 0.04).min(0.98),
+                ..f
+            });
+        }
+        self.commit(patch)
+    }
+
+    /// Renomme en série : « base 1 », « base 2 »… dans l'ordre du patch.
+    pub fn rename_fixtures(&mut self, ids: &[String], base: &str) -> Result<PatchView, String> {
+        let base = base.trim();
+        if base.is_empty() {
+            return Err("nom vide".into());
+        }
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        for (i, f) in patch.fixtures.iter_mut().filter(|f| ids.contains(&f.id)).enumerate() {
+            f.name = format!("{} {}", base.chars().take(54).collect::<String>(), i + 1);
+        }
+        self.commit(patch)
+    }
+
+    /// Ajoute le groupe libre suivant (G puis H).
+    pub fn add_group(&mut self, name: &str) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let code = ["A", "B", "C", "D", "E", "F", "G", "H"]
+            .into_iter()
+            .find(|c| !patch.groups.iter().any(|g| g.code == *c))
+            .ok_or("les 8 groupes (A à H) existent déjà")?;
+        let name = name.trim();
+        patch.groups.push(Group {
+            id: format!("grp-{code}"),
+            code: code.into(),
+            name: if name.is_empty() { format!("Groupe {code}") } else { name.chars().take(30).collect() },
+            sort_order: patch.groups.iter().map(|g| g.sort_order).max().unwrap_or(-1) + 1,
+            max_level: 100,
+            members: vec![],
+        });
+        self.commit(patch)
+    }
+
+    pub fn rename_group(&mut self, id: &str, name: &str) -> Result<PatchView, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("nom vide".into());
+        }
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        patch.groups.iter_mut().find(|g| g.id == id).ok_or("groupe inconnu")?.name = name.chars().take(30).collect();
+        self.commit(patch)
+    }
+
+    /// Seuls G et H se suppriment : A à F portent les colonnes de la surface.
+    pub fn delete_group(&mut self, id: &str) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let g = patch.groups.iter().find(|g| g.id == id).ok_or("groupe inconnu")?;
+        if !matches!(g.code.as_str(), "G" | "H") {
+            return Err("les groupes A à F sont fixes ; seuls G et H se suppriment".into());
+        }
+        patch.groups.retain(|g| g.id != id);
+        self.commit(patch)
+    }
+
+    /// Exporte le patch (profils compris) dans un fichier .lumapatch (JSON).
+    pub fn export_patch(&self, path: &Path) -> Result<(), String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let doc = serde_json::json!({ "format": "lumapatch", "version": 1, "patch": patch });
+        let tmp = path.with_extension("lumapatch.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// Remplace le patch par celui d'un fichier .lumapatch (annulable).
+    pub fn import_patch(&mut self, path: &Path) -> Result<PatchView, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "ce fichier n'est pas un patch Luma".to_string())?;
+        if doc.get("format").and_then(|f| f.as_str()) != Some("lumapatch") {
+            return Err("ce fichier n'est pas un patch Luma".into());
+        }
+        if doc.get("version").and_then(|v| v.as_u64()).unwrap_or(0) > 1 {
+            return Err("patch créé par une version plus récente de Luma".into());
+        }
+        let patch: Patch = serde_json::from_value(doc["patch"].clone()).map_err(|e| format!("patch illisible : {e}"))?;
+        for p in &patch.profiles {
+            crate::library::check_profile(p)?;
+        }
+        self.commit(patch)
     }
 
     pub fn add_fixtures(&mut self, req: AddFixtures) -> Result<PatchView, String> {
@@ -426,7 +717,7 @@ impl App {
         let profile = patch
             .profile(&req.profile_id)
             .cloned()
-            .or_else(|| builtin_profiles().into_iter().find(|p| p.id == req.profile_id))
+            .or_else(|| self.library.find(&req.profile_id))
             .ok_or_else(|| format!("profil inconnu : {}", req.profile_id))?;
         let mode = match &req.mode_name {
             Some(m) => profile.mode(m).ok_or_else(|| format!("mode inconnu : {m}"))?,
@@ -467,6 +758,7 @@ impl App {
                 footprint,
                 pos2d_x: (row_end + span * (i + 1) as f32 / (req.count + 1) as f32).min(0.98),
                 pos2d_y: y,
+                settings: Default::default(),
             });
         }
         if let Some(gid) = &req.group_id {
@@ -511,6 +803,18 @@ impl App {
         }
         self.commit(patch)
     }
+}
+
+/// Tout ce que le moteur doit connaître d'un show (après Clear).
+fn show_commands(store: &ShowStore) -> Result<Vec<Command>, String> {
+    let e = |e: luma_store::StoreError| e.to_string();
+    let (effects, slots) = store.load_effects().map_err(e)?;
+    Ok(vec![
+        Command::SetPatch { patch: store.load_patch().map_err(e)? },
+        Command::SetMemories { memories: store.load_memories().map_err(e)? },
+        Command::SetEffects { effects, slots },
+        Command::SetPositions { positions: store.load_positions().map_err(e)? },
+    ])
 }
 
 /// Hauteur par défaut sur le plan selon la position scénique (face en bas, contre en haut).
@@ -794,5 +1098,175 @@ mod tests {
 
         assert!(app.delete_memory(1, 7, 1).unwrap().is_empty());
         assert!(app.delete_memory(1, 7, 1).is_err());
+    }
+
+    // ---------- Lot 7 : bibliothèque et patch ----------
+
+    #[test]
+    fn undo_redo_walks_patch_history_and_resets_on_new_show() {
+        let mut app = App::start(None).unwrap();
+        assert!(!app.patch().unwrap().can_undo);
+        add(&mut app, 2, "grp-A");
+        let v = add(&mut app, 1, "grp-B");
+        assert!(v.can_undo && !v.can_redo);
+        let v = app.undo().unwrap();
+        assert_eq!(v.patch.fixtures.len(), 2);
+        assert!(v.can_redo);
+        let v = app.redo().unwrap();
+        assert_eq!(v.patch.fixtures.len(), 3);
+        app.undo().unwrap();
+        add(&mut app, 1, "grp-C"); // nouvelle modification : l'historique « rétablir » disparaît
+        assert!(app.redo().is_err());
+        app.new_show().unwrap();
+        assert!(app.undo().is_err(), "un nouveau show n'hérite pas de l'historique");
+    }
+
+    #[test]
+    fn imported_qxf_profile_can_be_patched_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("Luma").join("settings.json");
+        let qxf = dir.path().join("par.qxf");
+        std::fs::write(
+            &qxf,
+            r#"<FixtureDefinition><Manufacturer>Atelier</Manufacturer><Model>Par 4</Model><Type>Color Changer</Type>
+            <Channel Name="R"><Group Byte="0">Intensity</Group><Colour>Red</Colour></Channel>
+            <Channel Name="G"><Group Byte="0">Intensity</Group><Colour>Green</Colour></Channel>
+            <Channel Name="B"><Group Byte="0">Intensity</Group><Colour>Blue</Colour></Channel>
+            <Mode Name="3 ch"><Channel Number="0">R</Channel><Channel Number="1">G</Channel><Channel Number="2">B</Channel></Mode>
+            </FixtureDefinition>"#,
+        )
+        .unwrap();
+        let mut app = App::start(Some(settings.clone())).unwrap();
+        let p = app.import_qxf(&qxf).unwrap();
+        let v = app
+            .add_fixtures(AddFixtures { profile_id: p.id.clone(), mode_name: Some("3 ch".into()), count: 2, universe: 1, address: None, group_id: Some("grp-A".into()), name: None })
+            .unwrap();
+        assert_eq!(v.patch.fixtures.len(), 2);
+        assert!(v.patch.profiles.iter().any(|x| x.id == p.id && x.source == "qlcplus"));
+        assert!(App::start(Some(settings)).unwrap().profiles().iter().any(|x| x.id == p.id), "« Mes projecteurs » relu au démarrage");
+    }
+
+    #[test]
+    fn duplicate_rename_and_mover_settings() {
+        let mut app = App::start(None).unwrap();
+        let v = add(&mut app, 2, "grp-A");
+        let ids: Vec<String> = v.patch.fixtures.iter().map(|f| f.id.clone()).collect();
+        let v = app.duplicate_fixtures(&ids).unwrap();
+        assert_eq!(v.patch.fixtures.len(), 4);
+        assert_eq!(v.patch.fixtures[2].address, 7, "copie à la suite dans l'univers");
+        assert_eq!(v.patch.groups[0].members.len(), 4, "les copies gardent les groupes");
+        let all: Vec<String> = v.patch.fixtures.iter().map(|f| f.id.clone()).collect();
+        let v = app.rename_fixtures(&all, "Face").unwrap();
+        assert_eq!(v.patch.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Face 1", "Face 2", "Face 3", "Face 4"]);
+        let mut f = v.patch.fixtures[0].clone();
+        f.settings.invert_pan = true;
+        assert!(app.update_fixture(f.clone()).unwrap().patch.fixtures[0].settings.invert_pan);
+        f.settings.pan_min = 90;
+        f.settings.pan_max = 10;
+        assert!(app.update_fixture(f).is_err(), "limites incohérentes refusées");
+    }
+
+    #[test]
+    fn groups_g_h_added_renamed_deleted_and_a_to_f_protected() {
+        let mut app = App::start(None).unwrap();
+        let v = app.add_group("Lyres").unwrap();
+        assert_eq!(v.patch.groups.last().unwrap().code, "G");
+        let v = app.add_group("").unwrap();
+        assert_eq!(v.patch.groups.last().unwrap().name, "Groupe H");
+        assert!(app.add_group("trop").is_err());
+        assert_eq!(app.rename_group("grp-G", "Lyres jardin").unwrap().patch.groups[6].name, "Lyres jardin");
+        assert!(app.delete_group("grp-A").is_err());
+        assert_eq!(app.delete_group("grp-H").unwrap().patch.groups.len(), 7);
+    }
+
+    #[test]
+    fn patch_export_import_roundtrip_is_undoable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("salle.lumapatch");
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 3, "grp-A");
+        app.export_patch(&file).unwrap();
+        app.new_show().unwrap();
+        add(&mut app, 1, "grp-B");
+        let v = app.import_patch(&file).unwrap();
+        assert_eq!(v.patch.fixtures.len(), 3);
+        assert_eq!(app.undo().unwrap().patch.fixtures.len(), 1);
+        std::fs::write(&file, br#"{"format":"autre"}"#).unwrap();
+        assert!(app.import_patch(&file).unwrap_err().contains("pas un patch"));
+    }
+
+    // ---------- Lot 8 : effets et lyres ----------
+
+    #[test]
+    fn effects_edit_assign_restore_and_survive_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 2, "grp-A");
+        let st = app.effects().unwrap();
+        assert_eq!((st.effects.len(), st.slots.iter().flatten().count()), (8, 8));
+
+        // Un effet personnel, rangé sur E8 à la place d'un effet d'usine.
+        let mine = Effect { id: String::new(), name: " Mon effet ".into(), factory: false, ..st.effects[0].clone() };
+        let st = app.save_effect(mine).unwrap();
+        let id = st.effects.iter().find(|e| e.name == "Mon effet").unwrap().id.clone();
+        let st = app.set_effect_slot(8, Some(id.clone())).unwrap();
+        assert_eq!(st.slots[7].as_deref(), Some(id.as_str()));
+        assert!(app.save_effect(Effect { id: String::new(), name: "Mon effet".into(), ..st.effects[0].clone() }).unwrap_err().contains("déjà"));
+
+        // Le lancer depuis le moteur.
+        app.command(Command::Fader { col: 1, value: 100 }).unwrap();
+        app.command(Command::EffectToggle { slot: 8 }).unwrap();
+        wait_frame(&app);
+        assert!(app.snapshot().surface.fx.slots[7].active);
+        assert_eq!(app.snapshot().surface.fx.slots[7].name.as_deref(), Some("Mon effet"));
+
+        // Modifier un effet d'usine puis restaurer : il revient, l'effet personnel reste.
+        let mut changed = st.effects.iter().find(|e| e.factory).unwrap().clone();
+        changed.layers[0].rate = 8.0;
+        app.save_effect(changed.clone()).unwrap();
+        let st = app.restore_factory_effects().unwrap();
+        assert_eq!(st.effects.iter().find(|e| e.id == changed.id).unwrap().layers, factory_effects().into_iter().find(|e| e.id == changed.id).unwrap().layers);
+        assert!(st.effects.iter().any(|e| e.id == id));
+        assert_eq!(st.slots.iter().flatten().count(), 8);
+
+        // Supprimer l'effet vide son bouton ; tout suit l'enregistrement du show.
+        let st = app.delete_effect(&id).unwrap();
+        assert!(!st.slots.iter().flatten().any(|s| s == &id));
+        let file = dir.path().join("fx.lumashow");
+        app.save_show(Some(&file)).unwrap();
+        app.new_show().unwrap();
+        app.open_show(&file).unwrap();
+        assert_eq!(app.effects().unwrap(), st);
+        wait_frame(&app);
+        assert_eq!(app.snapshot().surface.fx.slots.iter().filter(|s| s.name.is_some()).count(), st.slots.iter().flatten().count(), "le moteur a rechargé les effets");
+    }
+
+    #[test]
+    fn positions_record_from_xy_pad_and_recall() {
+        let mut app = App::start(None).unwrap();
+        let v = app
+            .add_fixtures(AddFixtures { profile_id: "generic-mover".into(), mode_name: None, count: 2, universe: 1, address: None, group_id: None, name: Some("Lyre".into()) })
+            .unwrap();
+        add(&mut app, 1, "grp-A");
+        let movers: Vec<String> = v.patch.fixtures.iter().map(|f| f.id.clone()).collect();
+        assert!(app.record_position("x", &[app.patch().unwrap().patch.fixtures[2].id.clone()]).unwrap_err().contains("aucune lyre"));
+        app.command(Command::PositionXy { fixtures: movers.clone(), pan: 0.2, tilt: 0.9 }).unwrap();
+        wait_frame(&app);
+        let pos = app.record_position("Public", &[]).unwrap();
+        assert_eq!(pos[0].values.len(), 2, "seules les lyres entrent dans la position");
+        assert!((pos[0].values[&movers[0]].pan - 0.2).abs() < 1e-6);
+        app.command(Command::Clear).unwrap();
+        app.command(Command::PositionRecall { id: pos[0].id.clone() }).unwrap();
+        wait_frame(&app);
+        assert!(app.snapshot().fixtures.iter().filter(|f| movers.contains(&f.id)).all(|f| (f.tilt - 0.9).abs() < 1e-6));
+        assert!(app.delete_position(&pos[0].id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn show_data_commands_cannot_bypass_the_show() {
+        let app = App::start(None).unwrap();
+        assert!(app.command(Command::SetEffects { effects: vec![], slots: vec![None; 8] }).is_err());
+        assert!(app.command(Command::SetPositions { positions: vec![] }).is_err());
+        assert!(app.command(Command::SetMemories { memories: vec![] }).is_err());
     }
 }

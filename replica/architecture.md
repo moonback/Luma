@@ -227,7 +227,7 @@ Chaque image, les couches sont évaluées du bas vers le haut :
 | --- | --- | --- | --- |
 | `*.lumashow` | SQLite (schéma `replica/schema.sql`) | choisi par l'utilisateur | **un show complet** : patch, groupes, mémoires, effets, playlist, séquences, layouts, réglages du show |
 | `library.db` | SQLite en lecture seule et FTS5 | dans l'installation | bibliothèque de fixtures OFL et QLC+ convertie à la compilation |
-| `user-library.db` | SQLite | `%APPDATA%\Luma\` | fixtures créées ou importées par l'utilisateur (« Mes projecteurs »), effets personnels réutilisables |
+| `user-library.db` | SQLite | `%APPDATA%\Luma\` | fixtures créées ou importées par l'utilisateur (« Mes projecteurs »), effets personnels réutilisables. **Lot 7 (1re partie)** : pour l'instant un JSON par profil dans `%APPDATA%\Luma\library\` ; la base viendra avec OFL/QLC+ embarqués |
 | `settings.json` | JSON | `%APPDATA%\Luma\` | réglages machine : sorties, ports MIDI, raccourcis, API, derniers shows |
 | `recovery/*.lumashow` | SQLite | `%LOCALAPPDATA%\Luma\recovery\` | sauvegarde automatique toutes les 30 s, et après chaque modification structurante |
 | Médias | fichiers d'origine | référencés par chemin **relatif au show** et par chemin absolu de secours | jamais copiés par défaut ; option « Rassembler les médias » |

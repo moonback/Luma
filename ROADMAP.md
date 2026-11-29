@@ -6,8 +6,8 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 
 | | faites | partielles | à faire |
 | --- | --- | --- | --- |
-| Fonctionnalités **indispensables** (79) | 11 | 23 | 45 |
-| Toutes fonctionnalités (174 hors périmètre exclu) | 13 | 29 | 132 |
+| Fonctionnalités **indispensables** (79) | 21 | 29 | 29 |
+| Toutes fonctionnalités (174 hors périmètre exclu) | 25 | 38 | 111 |
 
 **Règles qui valent pour chaque lot** :
 - Le moteur est testé avant l'interface (TDD sur les règles de fusion).
@@ -37,6 +37,8 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | 3. MIDI (logiciel) | profil APC mini mk2, LED RGB, identification, onglet Contrôleur MIDI | 29/11/2026 |
 | 4. Sécurité du travail | sauvegarde automatique, récupération après plantage, confirmation à la fermeture | 29/11/2026 |
 | 5. Mémoires | REC, mémoires partielles, interrupteur, flash, flash solo, fondus, fader et mute de colonne | 29/11/2026 |
+| 7. Bibliothèque et patch (1re partie) | « Mes projecteurs », import QLC+ `.qxf`, multi-modes, 16 bits, roue de couleurs, réglages lyre, annuler/rétablir, multi-sélection, dupliquer, groupes G/H, export/import `.lumapatch` | 29/11/2026 |
+| 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
 
 ---
 
@@ -55,12 +57,18 @@ Le seul lot que je ne peux pas faire seul. Il est à mener dès qu'un équipemen
 | Open DMX (FTDI) | projecteur qui réagit sans scintillement ; break et MAB mesurés à l'oscilloscope (V3) | non fait |
 | AKAI APC mini mk2 | statut « Connecté », chaque bouton conforme au tableau de correspondance, LED correctes (V4) | non fait |
 | Cohabitation | MyStrow fermé puis ouvert : Luma signale clairement le port occupé | non fait |
+| Lyre réelle (lots 7-8) | pan/tilt 16 bits sans saut, inversions et limites dans le bon sens, obturateur ouvert au repos, effet Cercle fluide | non fait |
+| Fichiers QLC+ réels | quelques `.qxf` de la bibliothèque QLC+ (PAR, lyre, roue de couleurs) importés et patchés sans erreur | non fait |
 
 Tout écart découvert pendant ces essais doit être corrigé avant le lot suivant.
 
-### Lot 7 : Bibliothèque de projecteurs et patch complet (L)
+### Lot 7 : Bibliothèque de projecteurs et patch complet (L) — 1re partie livrée
 
 C'est la condition pour piloter de vrais parcs (lyres, barres LED, stroboscopes).
+
+**Livré le 29/11/2026** : bibliothèque « Mes projecteurs » (`%APPDATA%\Luma\library`) avec recherche et filtre fabricant, import QLC+ `.qxf` (deux formes du format), multi-modes, pan/tilt 16 bits, roue de couleurs indexée, valeurs par défaut (pan/tilt au centre, obturateur ouvert), réglages lyre (inversions, swap, limites), annuler/rétablir (Ctrl+Z / Ctrl+Y), filtre de la liste, multi-sélection (renommer en série, dupliquer, retirer), groupes G et H, export/import `.lumapatch`.
+
+**Reste à faire** (détail ci-dessous) : OFL et QLC+ embarqués dans `library.db` + FTS5 ; import OFL JSON, grandMA, GDTF ; éditeur de profil manuel ; RGBA/UV, calibration des roues, plage utile et bande strobe ; tri par colonne ; assistant et patch de démonstration ; familles et groupes de sélection ; CSV/XLSX, plan de feu PDF ; sélection et panneau projecteur du plan 2D ; essai de l'import sur de vrais fichiers de la bibliothèque QLC+.
 
 - **Bibliothèque** :
   - Open Fixture Library (CC0) et définitions QLC+ (Apache-2.0) converties à la compilation dans `library.db` ;
@@ -82,7 +90,11 @@ C'est la condition pour piloter de vrais parcs (lyres, barres LED, stroboscopes)
 - **Export et import** du patch (format propre), CSV/XLSX, plan de feu en PDF.
 - **Plan 2D** : sélection (clic, rectangle, Ctrl+A, flèches), panneau projecteur (couleur, dimmer, strobe, roue, gobo), alignement et répartition.
 
-### Lot 8 : Effets et lyres en direct (M)
+### Lot 8 : Effets et lyres en direct (M) — 1re partie livrée
+
+**Livré le 29/11/2026** : couche 6 du moteur (intensité multipliée, couleur et position remplacées ou décalées), écran Effets (1 à 8 couches : forme, cible tous/pairs/impairs/groupe, vitesse, amplitude, décalage, sens, min/max, 2 couleurs), 8 effets d'usine écrits pour Luma + restauration, boutons E1–E8 sur la console, effets exclusifs ou superposés, vitesse globale, TAP tempo, pad XY (souris et clavier) par groupe de lyres, positions mémorisées, figures cercle, huit, balancier pan et tilt.
+
+**Reste à faire** : paramètres grouper, fondu, départ ; sélection ordonnée ; formes pendule et carré ; presets de position prédéfinis, colonne POS, symétrie ; colonne FX ; bouton multifonction ; disposition éditable de la surface ; menu mémoire complet (renommer, couleur, déplacer, effet lié, cues) ; REC et effets depuis l'APC.
 
 - **Éditeur d'effets à couches** :
   - formes : sinus, flash, triangle, montée, descente, un par un, aléatoire, fixe ;
@@ -184,11 +196,14 @@ Elles viennent de [`replica/architecture.md`](replica/architecture.md) § 12.
 | sujet | pourquoi | quand |
 | --- | --- | --- |
 | Aiguillage Art-Net stocké par machine | il devrait suivre le show (table `output_routes`) | lot 9 |
-| Disposition de la surface fixe | rôle des colonnes non éditable | lot 8 |
-| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta) | lot 7 |
+| Disposition de la surface fixe | rôle des colonnes non éditable ; G et H restent hors surface en attendant | 2e partie du lot 8 |
+| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta). Reporté : le lot 7 n'en a pas eu besoin | 2e partie du lot 7 |
+| Aperçu navigateur qui recopie les effets d'usine (noms seulement) | il ne simule pas la couche 6 ; la vérité reste le moteur Rust | quand l'aperçu gênera |
+| Annuler/rétablir par copie du patch entier | simple et sûr ; à remplacer par des `EditOp` si les patchs dépassent quelques centaines de machines | si besoin |
+| TAP daté au tick (25 ms) | moyenne sur 4 intervalles ; passer un horodatage dans la commande si l'écart s'entend | si besoin |
 | Instantanés JSON à 30 Hz | à passer en binaire si le profilage le montre | lot 13 |
-| Identifiants horodatés | passer en UUID v7 avant tout import ou fusion de shows | lot 7 |
-| Couleurs brutes dans quelques composants | ajouter un jeton `scrim` (règle « jetons uniquement ») | lot 8 |
+| Identifiants horodatés | passer en UUID v7 avant toute fusion de shows (l'import de patch actuel remplace, il ne fusionne pas) | avant la fusion de shows |
+| Couleurs brutes dans quelques composants | ajouter un jeton `scrim` (règle « jetons uniquement ») | 2e partie du lot 8 |
 | Fil de flux éventuellement orphelin après un rechargement brutal de l'interface | sans gravité, à nettoyer | lot 10 |
 | Disposition de la fenêtre principale proche de la référence | à différencier avant toute diffusion publique (replica-brand) | avant lot 15 |
 
