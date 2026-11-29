@@ -1,0 +1,164 @@
+// Pas de console en version publiée.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod show;
+
+use luma_engine::runtime::Snapshot;
+use luma_engine::Command;
+use luma_model::{Fixture, Profile};
+use show::{AddFixtures, App, PatchView, ShowInfo};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{Manager, State, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+struct AppState {
+    app: Mutex<App>,
+    subs: Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    next_sub: AtomicU32,
+}
+
+type Res<T> = Result<T, String>;
+
+fn lock<'a>(s: &'a State<AppState>) -> Res<std::sync::MutexGuard<'a, App>> {
+    s.app.lock().map_err(|_| "état de l'application indisponible".to_string())
+}
+
+#[tauri::command]
+fn engine_command(state: State<AppState>, cmd: Command) -> Res<()> {
+    lock(&state)?.command(cmd)
+}
+
+/// Flux d'instantanés vers l'interface à ~30 Hz.
+/// shortcut: JSON par instantané (quelques Ko) ; passer en octets bruts si le profilage le demande.
+#[tauri::command]
+fn subscribe(state: State<AppState>, on_snapshot: Channel<Snapshot>) -> Res<u32> {
+    let engine = lock(&state)?.engine();
+    let id = state.next_sub.fetch_add(1, Ordering::Relaxed);
+    eprintln!("[luma] interface abonnée au flux (n°{id})");
+    let stop = Arc::new(AtomicBool::new(false));
+    state.subs.lock().map_err(|e| e.to_string())?.insert(id, stop.clone());
+    std::thread::Builder::new()
+        .name(format!("luma-ui-stream-{id}"))
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                // Le moteur ne dépend jamais de ce thread : s'il bloque, la sortie DMX continue.
+                if on_snapshot.send((*engine.snapshot()).clone()).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn unsubscribe(state: State<AppState>, id: u32) -> Res<()> {
+    if let Some(stop) = state.subs.lock().map_err(|e| e.to_string())?.remove(&id) {
+        stop.store(true, Ordering::Relaxed);
+        eprintln!("[luma] abonnement n°{id} fermé");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn show_info(state: State<AppState>) -> Res<ShowInfo> {
+    let info = lock(&state)?.info();
+    eprintln!("[luma] show_info : « {} »{}", info.name, if info.dirty { " (non enregistré)" } else { "" });
+    Ok(info)
+}
+
+#[tauri::command]
+fn show_new(state: State<AppState>) -> Res<ShowInfo> {
+    lock(&state)?.new_show()
+}
+
+#[tauri::command]
+fn show_open(state: State<AppState>, path: PathBuf) -> Res<ShowInfo> {
+    lock(&state)?.open_show(&path)
+}
+
+#[tauri::command]
+fn show_save(state: State<AppState>, path: Option<PathBuf>) -> Res<ShowInfo> {
+    lock(&state)?.save_show(path.as_deref())
+}
+
+#[tauri::command]
+fn patch_get(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.patch()
+}
+
+#[tauri::command]
+fn profiles_list(state: State<AppState>) -> Res<Vec<Profile>> {
+    Ok(lock(&state)?.profiles())
+}
+
+#[tauri::command]
+fn patch_add(state: State<AppState>, req: AddFixtures) -> Res<PatchView> {
+    lock(&state)?.add_fixtures(req)
+}
+
+#[tauri::command]
+fn patch_update_fixture(state: State<AppState>, fixture: Fixture) -> Res<PatchView> {
+    lock(&state)?.update_fixture(fixture)
+}
+
+#[tauri::command]
+fn patch_set_groups(state: State<AppState>, fixture_id: String, group_ids: Vec<String>) -> Res<PatchView> {
+    lock(&state)?.set_fixture_groups(&fixture_id, &group_ids)
+}
+
+#[tauri::command]
+fn patch_delete(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
+    lock(&state)?.delete_fixtures(&ids)
+}
+
+fn main() {
+    let app = App::start().expect("démarrage du moteur");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1) })
+        // Fermer avec un show non enregistré : on demande avant de perdre le travail.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let dirty = window.state::<AppState>().app.lock().map(|a| a.info().dirty).unwrap_or(false);
+                if dirty {
+                    api.prevent_close();
+                    let w = window.clone();
+                    window
+                        .dialog()
+                        .message("Le show contient des modifications non enregistrées. Fermer Luma quand même ?")
+                        .title("Luma")
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancelCustom("Fermer sans enregistrer".into(), "Annuler".into()))
+                        .show(move |close| {
+                            if close {
+                                let _ = w.destroy();
+                            }
+                        });
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            engine_command,
+            subscribe,
+            unsubscribe,
+            show_info,
+            show_new,
+            show_open,
+            show_save,
+            patch_get,
+            profiles_list,
+            patch_add,
+            patch_update_fixture,
+            patch_set_groups,
+            patch_delete
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur au lancement de Luma");
+}

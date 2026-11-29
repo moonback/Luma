@@ -1,0 +1,106 @@
+// Miroir TypeScript des types sérialisés par le moteur Rust (luma-model, luma-engine, luma-app).
+// shortcut: écrit à la main ; à générer depuis Rust (ts-rs / specta) quand l'API grandira.
+
+export type Hex = string; // "#rrggbb"
+
+export interface FixtureView {
+  id: string;
+  color: Hex;
+  intensity: number; // 0..1
+}
+export interface PadView {
+  color: Hex;
+  active: boolean;
+}
+export interface ColumnView {
+  col: number;
+  group_id: string | null;
+  label: string;
+  level: number;
+  muted: boolean;
+  pads: PadView[];
+}
+export interface SurfaceView {
+  page: number;
+  columns: ColumnView[];
+  master: number;
+  blackout: boolean;
+}
+export type LinkStatus = "simulation" | "connected" | "unconfirmed" | "disconnected" | "busy" | "off";
+export interface Snapshot {
+  surface: SurfaceView;
+  fixtures: FixtureView[];
+  output: { name: string; status: LinkStatus; frames_sent: number; last_error: string | null };
+  stats: { fps: number; ticks: number; max_late_us: number; avg_late_us: number };
+}
+
+export type Command =
+  | { type: "pad_press"; col: number; row: number }
+  | { type: "pad_release"; col: number; row: number }
+  | { type: "fader"; col: number; value: number }
+  | { type: "mute"; col: number; on: boolean }
+  | { type: "master"; value: number }
+  | { type: "blackout"; on: boolean }
+  | { type: "clear" }
+  | { type: "page_set"; page: number };
+
+export type Attr =
+  | "dimmer" | "red" | "green" | "blue" | "white" | "amber" | "uv" | "strobe"
+  | "pan" | "pan_fine" | "tilt" | "tilt_fine" | "special";
+
+export interface Mode {
+  name: string;
+  channels: { attr: Attr; name: string; default: number }[];
+}
+export interface Profile {
+  id: string;
+  manufacturer: string;
+  model: string;
+  kind: string;
+  modes: Mode[];
+  source: string;
+  source_license: string | null;
+}
+export interface Fixture {
+  id: string;
+  profile_id: string;
+  mode_name: string;
+  name: string;
+  patch_order: number;
+  universe: number;
+  address: number;
+  footprint: number;
+  pos2d_x: number;
+  pos2d_y: number;
+}
+export interface Group {
+  id: string;
+  code: string;
+  name: string;
+  sort_order: number;
+  max_level: number;
+  members: string[];
+}
+export interface Patch {
+  profiles: Profile[];
+  fixtures: Fixture[];
+  groups: Group[];
+}
+export interface PatchView {
+  patch: Patch;
+  overlaps: [string, string][];
+}
+export interface ShowInfo {
+  name: string;
+  path: string | null;
+  dirty: boolean;
+}
+export interface AddFixtures {
+  profile_id: string;
+  mode_name: string | null;
+  count: number;
+  universe: number;
+  address: number | null;
+  group_id: string | null;
+  name: string | null;
+}

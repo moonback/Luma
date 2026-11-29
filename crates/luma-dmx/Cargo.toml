@@ -1,0 +1,9 @@
+[package]
+name = "luma-dmx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+luma-model = { path = "../luma-model" }
+serde = { version = "1.0.229", features = ["derive"] }

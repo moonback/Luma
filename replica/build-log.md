@@ -1,0 +1,66 @@
+# Journal de build : Luma
+
+| écran | date | état | ce qui manque | plus dur que prévu |
+| --- | --- | --- | --- | --- |
+| S01 Fenêtre principale (réduite) | 2026-11-29 | partiel | playlist, transport, effets E1–E8, mémoires, aperçu vidéo, rôles de colonnes autres que « groupe » | le fader : les appuis rapides au clavier partaient de la valeur affichée (en retard d'une image) et se perdaient ; corrigé |
+| S09 Patch DMX (réduit) | 2026-11-29 | partiel | tri, filtre, fiche détaillée, dipswitch, réglages lyres, undo/redo, import/export | placement sur le plan : un 2e ajout dans un même groupe superposait les projecteurs ; corrigé |
+| S11 Bibliothèque (réduite) | 2026-11-29 | partiel | vraie bibliothèque (OFL CC0 + QLC+ Apache 2.0), recherche, « Mes projecteurs » | — |
+| S02/S03 Sortie DMX | — | non commencé | phase backend (Art-Net, USB) | — |
+
+## 2026-11-29 : tranche verticale terminée (moteur → application → interface)
+
+**Vérifié automatiquement** (`cargo test --workspace` : 33 tests, 0 échec, 0 avertissement ; `pnpm build` avec `tsc --noEmit`) :
+- `luma-model` (3) : patch, profils génériques, bornes DMX, chevauchements.
+- `luma-dmx` (1) : sortie Simulation, jamais « connectée ».
+- `luma-engine` (13 + 2) :
+  - couleur LTP, intensité HTP, master, noir, mute, CLEAR ;
+  - pages sans effet sur la lumière, déterminisme, rejet des commandes hors bornes ;
+  - runtime à 40 i/s qui continue quand l'interface ne lit plus.
+- `luma-store` (7) : show SQLite, enregistrement atomique, réouverture, fichiers invalides refusés.
+  - Un bug Windows (« Accès refusé » au `fsync`) a été trouvé par les tests et corrigé.
+- `luma-app` (7) :
+  - tranche complète : ajout de projecteurs → couleur et fader → noir → enregistrer → nouveau → rouvrir ;
+  - une édition invalide ne change rien ;
+  - groupes et suppression ;
+  - un chevauchement est signalé, pas refusé ;
+  - ouvrir un mauvais fichier garde le show courant ;
+  - pas de superposition sur le plan.
+
+**Vérifié en exécution** :
+- `luma-app.exe` (Tauri 2) a tourné 20 s sans plantage. Son journal confirme que la vraie fenêtre a chargé l'interface et appelé le moteur :
+  - abonnement au flux d'instantanés ;
+  - deux appels à `show_info`.
+- Vite et Tauri utilisent `127.0.0.1:1420` : 5173 n'écoutait qu'en IPv6, et le port était partagé avec un autre programme.
+- **Fermeture** : si le show contient des modifications non enregistrées, Luma demande confirmation avant de fermer la fenêtre. Ce dialogue n'a pas été cliqué à la main.
+- L'interface a été testée dans le navigateur intégré avec l'aperçu de développement, à 1280×720, sans erreur console :
+  - ajout de 12 projecteurs dans 3 groupes ;
+  - pads, faders au clavier, plan 2D.
+- Captures : `replica/clone-screens/S01-console-1280x720.jpg` et `S09-patch-1280x720.jpg`. Il n'y a pas de référence MyStrow à comparer, car `replica/screens/` est vide.
+
+**Non vérifié** :
+- Les interactions dans la vraie fenêtre Tauri (clics, dialogues Ouvrir/Enregistrer). Mes outils ne voient pas cette fenêtre : la logique est couverte par les tests `luma-app`, et un essai à la main reste à faire.
+- Le lecteur d'écran réel.
+
+**Choix et raccourcis notés dans le code** :
+- **Sortie** : Art-Net et USB-DMX sont reportés à la phase backend, et seule la Simulation existe. Rien n'est émis sur le réseau ni sur COM3.
+- **Flux vers l'interface** : instantanés en JSON à 30 Hz (raccourci : passer en binaire si le profilage le demande).
+- **Copie de travail du show en mémoire** : pas encore d'autosave ni de récupération après plantage. **À faire avant tout usage en spectacle.**
+- **Disposition des colonnes fixe** : page 1 = les groupes dans l'ordre.
+- **Identifiants** horodatés au lieu d'UUID v7.
+- **Types TypeScript** écrits à la main, alors qu'ils devraient être générés depuis Rust.
+- **Confirmations « non enregistré »** : `confirm()` natif au lieu de `ConfirmDialog`.
+- **Aperçu navigateur** (`ui/src/engine/preview.ts`) : uniquement en développement, absent du build (vérifié). Il imite la couche pads/faders pour les captures et n'est pas le moteur.
+
+**Lancer l'application** :
+1. `pnpm --dir ui dev` (Vite sur 127.0.0.1:1420) ;
+2. puis `cargo run -p luma-app`.
+
+**Écarts au skill** :
+- Pas de commit : il n'y a pas de dépôt git, et aucun commit n'est fait sans votre accord.
+- Largeurs de vérification adaptées à un logiciel desktop : 1280×720 (et 768 pour la galerie) au lieu de 390/1440.
+
+**Fonctionnalités indispensables** (79) : 8 faites, 13 partielles, 58 à faire.
+
+**Dette notée** :
+- Couleurs brutes restantes : `border-black/30` (Pad), `bg-black/60` (Overlays), alpha en suffixe hex (Plan2D). Il faut ajouter un jeton `scrim`.
+- Un rechargement brutal de la WebView pourrait laisser un flux à 30 Hz orphelin : sans gravité.

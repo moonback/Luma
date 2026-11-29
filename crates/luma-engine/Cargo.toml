@@ -1,0 +1,17 @@
+[package]
+name = "luma-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+luma-model = { path = "../luma-model" }
+luma-dmx = { path = "../luma-dmx" }
+serde = { version = "1.0.229", features = ["derive"] }
+arc-swap = "1.9.5"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Media"] }
+
+[dev-dependencies]
+serde_json = "1.0.154"

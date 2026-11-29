@@ -1,0 +1,55 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/600.css";
+@import "./tokens.css";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--luma-bg);
+    color: var(--luma-text);
+    font-family: var(--luma-font-sans);
+    font-size: var(--luma-text-base);
+    line-height: var(--luma-leading-base);
+    -webkit-font-smoothing: antialiased;
+    user-select: none; /* console : pas de sélection de texte accidentelle pendant le jeu */
+  }
+  input,
+  textarea {
+    user-select: text;
+  }
+  /* Anneau de focus unique, visible sur toutes les surfaces (contrast.py : focus ≥ 6.8:1). */
+  :focus-visible {
+    outline: 2px solid var(--luma-focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--luma-accent);
+    color: var(--luma-on-accent);
+  }
+}
+
+/* Chiffres : DMX, timecode, BPM, pourcentages. */
+.tabular {
+  font-family: var(--luma-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Seuls survol, menus et dialogues s'animent. Les états de sortie (pads, faders, REC, blackout) sont instantanés. */
+.anim {
+  transition-duration: var(--luma-motion-fast);
+  transition-timing-function: var(--luma-motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .anim,
+  [data-anim] {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -1,0 +1,184 @@
+import { useCallback, useEffect, useState } from "react";
+import { FolderOpen, Save, SlidersVertical, Spline } from "lucide-react";
+import { Button } from "../components/Button";
+import { Menu, useToast } from "../components/Overlays";
+import { SimBadge, StatusPill } from "../components/Status";
+import { connect, type EngineLink } from "../engine/link";
+import type { Command, PatchView as PV, ShowInfo } from "../engine/types";
+import { globalShortcutsAllowed } from "../lib/shortcuts";
+import { Console } from "./Console";
+import { PatchView } from "./PatchView";
+import { Plan2D } from "./Plan2D";
+import { useSnapshot } from "./useSnapshot";
+
+type Screen = "console" | "patch";
+
+export function App() {
+  const toast = useToast();
+  const [link, setLink] = useState<EngineLink | null>(null);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [info, setInfo] = useState<ShowInfo | null>(null);
+  const [view, setView] = useState<PV | null>(null);
+  const [screen, setScreen] = useState<Screen>("console");
+  const snap = useSnapshot(link);
+
+  useEffect(() => {
+    connect().then(setLink, (e) => setFatal(String(e?.message ?? e)));
+  }, []);
+
+  /** Exécute une action ; toute erreur du moteur devient un message visible (jamais silencieuse). */
+  const run = useCallback(
+    async <T,>(p: Promise<T>, ok?: string): Promise<T | undefined> => {
+      try {
+        const r = await p;
+        if (ok) toast("success", ok);
+        return r;
+      } catch (e) {
+        toast("error", String((e as Error)?.message ?? e));
+        return undefined;
+      }
+    },
+    [toast],
+  );
+
+  const refresh = useCallback(async () => {
+    if (!link) return;
+    setInfo(await link.showInfo());
+    setView(await link.patchGet());
+  }, [link]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const send = useCallback((c: Command) => link && void run(link.command(c)), [link, run]);
+
+  const fileOps = {
+    async new() {
+      if (!link) return;
+      if (info?.dirty && !confirm("Le show actuel n'est pas enregistré. Le fermer quand même ?")) return;
+      if (await run(link.showNew(), "Nouveau show")) await refresh();
+    },
+    async open() {
+      if (!link) return;
+      if (info?.dirty && !confirm("Le show actuel n'est pas enregistré. Le fermer quand même ?")) return;
+      const path = await link.pickOpenPath();
+      if (path && (await run(link.showOpen(path), "Show ouvert"))) await refresh();
+    },
+    async save(as = false) {
+      if (!link || !info) return;
+      let path: string | null = null;
+      if (as || !info.path) {
+        path = await link.pickSavePath(info.name);
+        if (!path) return;
+      }
+      const i = await run(link.showSave(path), "Show enregistré");
+      if (i) setInfo(i);
+    },
+  };
+
+  // Raccourcis fichier (avec Ctrl : autorisés partout) ; le reste suit la règle globale.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") (e.preventDefault(), void fileOps.save(e.shiftKey));
+      else if (k === "o") (e.preventDefault(), void fileOps.open());
+      else if (k === "n") (e.preventDefault(), void fileOps.new());
+      else if (globalShortcutsAllowed(e.target) && (e.key === "PageDown" || e.key === "PageUp") && snap) {
+        e.preventDefault();
+        const page = Math.min(20, Math.max(1, snap.surface.page + (e.key === "PageDown" ? 1 : -1)));
+        send({ type: "page_set", page });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Le patch a pu changer (ajout depuis l'écran Patch) : l'indicateur « non enregistré » suit.
+  useEffect(() => {
+    if (link && view) void link.showInfo().then(setInfo);
+  }, [link, view]);
+
+  if (fatal) {
+    return (
+      <main className="flex h-full items-center justify-center p-8">
+        <div role="alert" className="max-w-md rounded-lg border border-danger/60 bg-surface p-6">
+          <h1 className="text-lg font-semibold text-danger">Moteur indisponible</h1>
+          <p className="mt-2 text-sm text-text-muted">{fatal}</p>
+        </div>
+      </main>
+    );
+  }
+
+  const status = snap?.output.status;
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-bg">
+      <header className="flex h-9 shrink-0 items-center gap-3 border-b border-border bg-surface px-3">
+        <span className="text-sm font-bold tracking-wide">LUMA</span>
+        <Menu
+          trigger={<Button size="sm" variant="ghost">Fichier</Button>}
+          items={[
+            { label: "Nouveau show", shortcut: "Ctrl+N", onSelect: () => void fileOps.new() },
+            { label: "Ouvrir…", shortcut: "Ctrl+O", onSelect: () => void fileOps.open() },
+            { label: "Enregistrer", shortcut: "Ctrl+S", onSelect: () => void fileOps.save() },
+            { label: "Enregistrer sous…", shortcut: "Ctrl+Maj+S", onSelect: () => void fileOps.save(true) },
+          ]}
+        />
+        <nav aria-label="Écrans" className="flex gap-1">
+          <Button size="sm" variant={screen === "console" ? "primary" : "ghost"} icon={<SlidersVertical size={14} />} aria-current={screen === "console" ? "page" : undefined} onClick={() => setScreen("console")}>
+            Console
+          </Button>
+          <Button size="sm" variant={screen === "patch" ? "primary" : "ghost"} icon={<Spline size={14} />} aria-current={screen === "patch" ? "page" : undefined} onClick={() => setScreen("patch")}>
+            Patch
+          </Button>
+        </nav>
+        <span className="ml-2 max-w-64 truncate text-sm" title={info?.path ?? undefined}>
+          {info?.name ?? "…"}
+          {info?.dirty && <span className="ml-1.5 text-xs text-warning">• non enregistré</span>}
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          {status === "simulation" ? <SimBadge /> : status ? <StatusPill state={status} device={snap!.output.name} /> : null}
+          {snap && (
+            <span className="tabular text-xs text-text-muted" title="Cadence du moteur et retard moyen du tick">
+              {snap.stats.fps} i/s · {snap.stats.avg_late_us} µs
+            </span>
+          )}
+          {link?.kind === "browser-preview" && (
+            <span className="rounded-pill border border-warning/60 px-2 py-0.5 text-xs text-warning">Aperçu navigateur (dev)</span>
+          )}
+          <Button size="sm" variant="ghost" icon={<FolderOpen size={14} />} onClick={() => void fileOps.open()}>Ouvrir</Button>
+          <Button size="sm" variant="secondary" icon={<Save size={14} />} onClick={() => void fileOps.save()}>Enregistrer</Button>
+        </div>
+      </header>
+
+      <main className="min-h-0 flex-1 p-1">
+        {!snap || !view ? (
+          <p className="p-6 text-sm text-text-muted" aria-live="polite">Connexion au moteur…</p>
+        ) : screen === "console" ? (
+          <div className="grid h-full min-h-0 grid-cols-[minmax(560px,640px)_1fr] gap-1">
+            <Console snap={snap} send={send} />
+            <section aria-label="Plan de scène" className="flex min-h-0 flex-col gap-2 rounded-md bg-surface p-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold tracking-wider text-text-muted uppercase">Plan de scène</h2>
+                <span className="tabular text-xs text-text-muted">{snap.output.frames_sent} trames · {snap.output.name}</span>
+              </div>
+              <div className="min-h-0 flex-1">
+                {view.patch.fixtures.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                    <p className="text-lg font-semibold">Le plan est vide</p>
+                    <p className="text-sm text-text-muted">Ajoutez vos projecteurs dans l'écran Patch.</p>
+                    <Button variant="primary" onClick={() => setScreen("patch")}>Ouvrir le patch</Button>
+                  </div>
+                ) : (
+                  <Plan2D fixtures={view.patch.fixtures} views={snap.fixtures} />
+                )}
+              </div>
+            </section>
+          </div>
+        ) : (
+          link && <PatchView link={link} view={view} setView={setView} snap={snap} run={run} />
+        )}
+      </main>
+    </div>
+  );
+}
