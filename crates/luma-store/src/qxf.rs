@@ -22,7 +22,8 @@ struct RawMode {
 fn attr(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
     e.attributes().flatten()
         .find(|a| a.key.local_name().as_ref().as_bytes() == key)
-        .map(|a| a.normalized_value().into_owned())
+        .filter_map(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok())
+        .map(|value| value.into_owned())
 }
 
 fn number(value: Option<String>) -> u8 {
@@ -166,8 +167,7 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                let raw = std::str::from_utf8(e.as_ref()).map_err(|e| format!("Texte QXF non UTF-8 : {e}"))?;
-                let value = quick_xml::escape::unescape(raw).map_err(|e| format!("Texte QXF invalide : {e}"))?.into_owned();
+                let value = e.xml_content(quick_xml::XmlVersion::Implicit1_0).into_owned();
                 match text_target.as_str() {
                     "Group" => if let Some(ch) = &mut current_channel { ch.group = value; },
                     "Capability" => if let Some(range) = &mut pending_range { range.name = value; },
