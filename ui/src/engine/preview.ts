@@ -33,6 +33,8 @@ export function browserPreviewLink(): EngineLink {
     fixtures: [],
     groups: GROUPS.map(([code, name], i) => ({ id: `grp-${code}`, code, name, sort_order: i, max_level: 100, members: [] })),
   };
+  const undoStack: Patch[] = [], redoStack: Patch[] = [];
+  const record = () => { undoStack.push(structuredClone(patch)); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; };
   const st = new Map<string, { level: number; muted: boolean; color: string; seq: number }>();
   let seq = 0, page = 1, master = 100, blackout = false, ticks = 0, n = 0;
   const g = (id: string) => st.get(id) ?? (st.set(id, { level: 0, muted: false, color: "#ffffff", seq: 0 }), st.get(id)!);
@@ -95,6 +97,7 @@ export function browserPreviewLink(): EngineLink {
     patchGet: async () => view(),
     profiles: async () => PROFILES,
     async patchAdd(req: AddFixtures) {
+      record();
       const p = PROFILES.find((x) => x.id === req.profile_id)!;
       const fp = p.modes[0].channels.length;
       const used = patch.fixtures.filter((f) => f.universe === req.universe).map((f) => f.address + f.footprint);
@@ -119,16 +122,20 @@ export function browserPreviewLink(): EngineLink {
     },
     async patchUpdate(f: Fixture) {
       if (f.address < 1 || f.address + f.footprint - 1 > 512) throw new Error("Adresse hors de l'univers.");
+      record();
       patch.fixtures = patch.fixtures.map((x) => (x.id === f.id ? f : x));
       return view();
     },
     async patchSetGroups(id, groupIds) {
+      record();
       for (const grp of patch.groups) {
         grp.members = grp.members.filter((m) => m !== id);
         if (groupIds.includes(grp.id)) grp.members.push(id);
       }
       return view();
     },
+    async patchUndo() { const prev = undoStack.pop(); if (!prev) throw new Error("Aucune modification à annuler."); redoStack.push(structuredClone(patch)); patch = prev; return view(); },
+    async patchRedo() { const next = redoStack.pop(); if (!next) throw new Error("Aucune modification à rétablir."); undoStack.push(structuredClone(patch)); patch = next; return view(); },
     outputState: async (): Promise<OutputState> => ({ current: { kind: "simulation" }, settings: { artnet: DEFAULT_ARTNET, last_usb: null } }),
     outputPorts: async () => [],
     async outputConnect(choice) {
@@ -147,6 +154,7 @@ export function browserPreviewLink(): EngineLink {
     memoryUpdate: async () => { throw new Error(NOT_HERE); },
     memoryDelete: async () => { throw new Error(NOT_HERE); },
     async patchDelete(ids) {
+      record();
       patch.fixtures = patch.fixtures.filter((f) => !ids.includes(f.id));
       patch.groups.forEach((grp) => (grp.members = grp.members.filter((m) => !ids.includes(m))));
       return view();
