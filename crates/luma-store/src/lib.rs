@@ -1,3 +1,5 @@
+pub mod library;
+
 //! Fichier de show Luma (*.lumashow, SQLite). Schéma unique : replica/schema.sql.
 //!
 //! Le show est édité dans une copie en mémoire ; « Enregistrer » fait `VACUUM INTO` un fichier
