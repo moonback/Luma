@@ -489,6 +489,7 @@ impl App {
                 name: format!("Mémoire {col}.{row}"),
                 fade_ms: 0,
                 behavior: MemBehavior::Toggle,
+                pad_color: None,
                 values,
             }),
         }
@@ -510,6 +511,29 @@ impl App {
             }
             m.fade_ms = f;
         }
+        self.commit_memories(all)
+    }
+
+    /// Couleur du pad choisie à la main ; `None` = couleur déduite du contenu.
+    pub fn set_memory_color(&mut self, page: u8, col: u8, row: u8, color: Option<luma_model::Rgb>) -> Result<Vec<Memory>, String> {
+        let mut all = self.memories()?;
+        all.iter_mut().find(|m| (m.page, m.col, m.row) == (page, col, row)).ok_or("mémoire introuvable")?.pad_color = color;
+        self.commit_memories(all)
+    }
+
+    /// Déplace une mémoire vers un pad mémoire vide (même page ou une autre).
+    /// Une mémoire allumée s'éteint en changeant de pad.
+    pub fn move_memory(&mut self, from: (u8, u8, u8), to: (u8, u8, u8)) -> Result<Vec<Memory>, String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        if luma_engine::column_role(&patch, to.0, to.1) != luma_engine::ColumnRole::Memory {
+            return Err("ce pad appartient à un groupe : choisissez une colonne de mémoires".into());
+        }
+        let mut all = self.memories()?;
+        if all.iter().any(|m| (m.page, m.col, m.row) == to) {
+            return Err("ce pad contient déjà une mémoire".into());
+        }
+        let m = all.iter_mut().find(|m| (m.page, m.col, m.row) == from).ok_or("mémoire introuvable")?;
+        (m.page, m.col, m.row) = to;
         self.commit_memories(all)
     }
 
@@ -1366,6 +1390,32 @@ mod tests {
         assert_eq!(lines[1], "\"PAR face 1\";\"Générique\";\"PAR RGB\";\"3 canaux\";1;1;3;3;\"A\"");
     }
 
+    #[test]
+    fn memory_color_and_move_survive_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 1, "grp-A");
+        app.command(Command::Fader { col: 1, value: 100 }).unwrap();
+        wait_frame(&app);
+        app.record_memory(1, 7, 1).unwrap();
+        app.record_memory(1, 7, 2).unwrap();
+        let pink = luma_model::Rgb::new(255, 0, 140);
+        let m = app.set_memory_color(1, 7, 1, Some(pink)).unwrap();
+        assert_eq!(m[0].pad_color(), pink);
+        assert!(app.move_memory((1, 7, 1), (1, 7, 2)).unwrap_err().contains("déjà"));
+        assert!(app.move_memory((1, 7, 1), (1, 1, 1)).unwrap_err().contains("groupe"));
+        let m = app.move_memory((1, 7, 1), (3, 2, 5)).unwrap();
+        assert!(m.iter().any(|x| (x.page, x.col, x.row) == (3, 2, 5) && x.pad_color == Some(pink)));
+        let file = dir.path().join("m.lumashow");
+        app.save_show(Some(&file)).unwrap();
+        app.open_show(&file).unwrap();
+        wait_frame(&app);
+        assert!(app.memories().unwrap().iter().any(|x| (x.page, x.col, x.row) == (3, 2, 5) && x.pad_color == Some(pink)));
+        app.command(Command::PageSet { page: 3 }).unwrap();
+        wait_frame(&app);
+        assert_eq!(app.snapshot().surface.columns[1].pads[4].color, pink, "la surface affiche la couleur choisie");
+    }
+
     // ---------- Lot 8 : effets et lyres ----------
 
     #[test]
@@ -1421,7 +1471,7 @@ mod tests {
         add(&mut app, 1, "grp-A");
         let movers: Vec<String> = v.patch.fixtures.iter().map(|f| f.id.clone()).collect();
         assert!(app.record_position("x", &[app.patch().unwrap().patch.fixtures[2].id.clone()]).unwrap_err().contains("aucune lyre"));
-        app.command(Command::PositionXy { fixtures: movers.clone(), pan: 0.2, tilt: 0.9 }).unwrap();
+        app.command(Command::PositionXy { fixtures: movers.clone(), pan: 0.2, tilt: 0.9, sym: false }).unwrap();
         wait_frame(&app);
         let pos = app.record_position("Public", &[]).unwrap();
         assert_eq!(pos[0].values.len(), 2, "seules les lyres entrent dans la position");

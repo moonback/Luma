@@ -34,6 +34,8 @@ export interface EngineLink {
   memoryRecord(page: number, col: number, row: number): Promise<Memory[]>;
   memoryUpdate(page: number, col: number, row: number, change: { name?: string; behavior?: MemBehavior; fadeMs?: number }): Promise<Memory[]>;
   memoryDelete(page: number, col: number, row: number): Promise<Memory[]>;
+  memoryColor(page: number, col: number, row: number, color: string | null): Promise<Memory[]>;
+  memoryMove(from: [number, number, number], to: [number, number, number]): Promise<Memory[]>;
   // Lot 7 : bibliothèque et patch
   pickFile(kind: "qxf" | "lumapatch"): Promise<string | null>;
   pickExportPath(kind: "lumapatch" | "csv", suggested: string): Promise<string | null>;
@@ -120,6 +122,8 @@ async function tauriLink(): Promise<EngineLink> {
     memoryUpdate: (page, col, row, c) =>
       invoke("memory_update", { page, col, row, name: c.name ?? null, behavior: c.behavior ?? null, fadeMs: c.fadeMs ?? null }),
     memoryDelete: (page, col, row) => invoke("memory_delete", { page, col, row }),
+    memoryColor: (page, col, row, color) => invoke("memory_color", { page, col, row, color }),
+    memoryMove: (from, to) => invoke("memory_move", { from, to }),
     pickFile: async (kind) => (await dialog.open({ multiple: false, directory: false, filters: FILE_FILTERS[kind] })) as string | null,
     pickExportPath: async (kind, suggested) => await dialog.save({ defaultPath: `${suggested}.${kind}`, filters: FILE_FILTERS[kind] }),
     profileSave: (profile) => invoke("profile_save", { profile }),

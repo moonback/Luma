@@ -338,6 +338,16 @@ fn memory_delete(state: State<AppState>, page: u8, col: u8, row: u8) -> Res<Vec<
     lock(&state)?.delete_memory(page, col, row)
 }
 
+#[tauri::command]
+fn memory_color(state: State<AppState>, page: u8, col: u8, row: u8, color: Option<luma_model::Rgb>) -> Res<Vec<Memory>> {
+    lock(&state)?.set_memory_color(page, col, row, color)
+}
+
+#[tauri::command]
+fn memory_move(state: State<AppState>, from: (u8, u8, u8), to: (u8, u8, u8)) -> Res<Vec<Memory>> {
+    lock(&state)?.move_memory(from, to)
+}
+
 fn main() {
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
@@ -428,7 +438,9 @@ fn main() {
             memories_list,
             memory_record,
             memory_update,
-            memory_delete
+            memory_delete,
+            memory_color,
+            memory_move
         ])
         .setup(|app| {
             // Sauvegarde automatique toutes les 30 s (en plus de celle qui suit chaque modification).

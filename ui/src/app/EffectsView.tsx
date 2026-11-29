@@ -20,6 +20,8 @@ const SHAPES: { value: Shape; label: string }[] = [
   { value: "eight", label: "Huit (lyres)" },
   { value: "pan_swing", label: "Balancier pan (lyres)" },
   { value: "tilt_swing", label: "Balancier tilt (lyres)" },
+  { value: "pendulum", label: "Pendule (lyres)" },
+  { value: "square", label: "Carré (lyres)" },
 ];
 const ATTRS: { value: FxAttr; label: string }[] = [
   { value: "dimmer", label: "Intensité" },
@@ -29,7 +31,7 @@ const ATTRS: { value: FxAttr; label: string }[] = [
 const RATES = [0.125, 0.25, 0.5, 1, 2, 4, 8];
 const rateLabel = (r: number) => (r >= 1 ? `${r} par temps` : `1 tous les ${1 / r} temps`);
 
-const NEW_LAYER: EffectLayer = { attr: "dimmer", shape: "sine", target: { kind: "all" }, rate: 1, amp: 100, spread: 0, reverse: false, min: 0, max: 100, color1: "#ff0000", color2: "#0040ff" };
+const NEW_LAYER: EffectLayer = { attr: "dimmer", shape: "sine", target: { kind: "all" }, rate: 1, amp: 100, spread: 0, reverse: false, group: 0, start: 0, min: 0, max: 100, color1: "#ff0000", color2: "#0040ff" };
 
 /** Écran Effets (S19) : bibliothèque d'effets du show, éditeur à couches, boutons E1–E8. */
 export function EffectsView({ link, patch, run }: { link: EngineLink; patch: Patch; run: Run }) {
@@ -169,6 +171,8 @@ export function EffectsView({ link, patch, run }: { link: EngineLink; patch: Pat
                 <Select label="Vitesse" value={String(l.rate)} onChange={(v) => setLayer(i, { rate: Number(v) })} options={RATES.map((r) => ({ value: String(r), label: rateLabel(r) }))} />
                 <NumberField label="Amplitude" unit="%" value={l.amp} min={0} max={100} onChange={(amp) => setLayer(i, { amp })} />
                 <NumberField label="Décalage" unit="%" value={l.spread} min={0} max={100} onChange={(spread) => setLayer(i, { spread })} />
+                <NumberField label="Grouper par" value={l.group ?? 0} min={0} max={32} onChange={(group) => setLayer(i, { group })} />
+                <NumberField label="Départ" unit="%" value={l.start ?? 0} min={0} max={100} onChange={(start) => setLayer(i, { start })} />
                 {l.attr === "dimmer" && (
                   <>
                     <NumberField label="Min" unit="%" value={l.min} min={0} max={l.max} onChange={(min) => setLayer(i, { min })} />

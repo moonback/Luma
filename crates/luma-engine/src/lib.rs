@@ -61,7 +61,18 @@ pub enum Command {
     Tap,
     SetPositions { positions: Vec<Position> },
     /// Position du pad XY pour ces projecteurs (0..=1, 0,5 = centre).
-    PositionXy { fixtures: Vec<String>, pan: f32, tilt: f32 },
+    /// `sym` : la seconde moitié de la liste reçoit le pan en miroir (symétrie jardin/cour).
+    PositionXy {
+        fixtures: Vec<String>,
+        pan: f32,
+        tilt: f32,
+        #[serde(default)]
+        sym: bool,
+    },
+    /// FLASH tenu : mémoires actives à 100 %.
+    Flash { down: bool },
+    /// FLASH KILL tenu : le prochain pad de groupe isole ce groupe (les autres projecteurs à 0).
+    FlashKill { down: bool },
     PositionRecall { id: String },
 }
 
@@ -153,6 +164,8 @@ impl Command {
                 if (PanTilt { pan: *pan, tilt: *tilt }).is_valid() { Ok(()) } else { err("position hors de 0 à 1") }
             }
             Command::Blackout { .. }
+            | Command::Flash { .. }
+            | Command::FlashKill { .. }
             | Command::Clear
             | Command::EffectStopAll
             | Command::EffectStack { .. }
@@ -324,6 +337,9 @@ pub struct Engine {
     page: u8,
     master: u8,
     blackout: bool,
+    flash: bool,
+    kill: bool,
+    kill_group: Option<String>,
     seq: u64,
     effects: HashMap<String, Effect>,
     fx_slots: Vec<Option<String>>,
@@ -360,6 +376,9 @@ impl Engine {
             page: 1,
             master: 100,
             blackout: false,
+            flash: false,
+            kill: false,
+            kill_group: None,
             seq: 0,
             effects: HashMap::new(),
             fx_slots: vec![None; FX_SLOTS as usize],
@@ -496,9 +515,20 @@ impl Engine {
             }
             Command::Tap => self.tap(),
             Command::SetPositions { positions } => self.positions = positions.into_iter().map(|p| (p.id.clone(), p)).collect(),
-            Command::PositionXy { fixtures, pan, tilt } => {
-                for id in fixtures.into_iter().filter(|id| self.patch.fixtures.iter().any(|f| &f.id == id)) {
-                    self.pos.insert(id, PanTilt { pan, tilt });
+            Command::PositionXy { fixtures, pan, tilt, sym } => {
+                let half = fixtures.len().div_ceil(2);
+                for (i, id) in fixtures.into_iter().enumerate() {
+                    if self.patch.fixtures.iter().any(|f| f.id == id) {
+                        let pan = if sym && i >= half { 1.0 - pan } else { pan };
+                        self.pos.insert(id, PanTilt { pan, tilt });
+                    }
+                }
+            }
+            Command::Flash { down } => self.flash = down,
+            Command::FlashKill { down } => {
+                self.kill = down;
+                if !down {
+                    self.kill_group = None;
                 }
             }
             Command::PositionRecall { id } => {
@@ -515,6 +545,10 @@ impl Engine {
             Command::PadPress { col, row } => match self.role(col) {
                 ColumnRole::Group(i) => {
                     if let Some(id) = self.group_id(i) {
+                        if self.kill {
+                            self.kill_group = Some(id); // FLASH KILL tenu : le pad isole le groupe, sans changer sa couleur
+                            return Ok(());
+                        }
                         self.seq += 1;
                         let st = self.groups.entry(id).or_default();
                         st.color = PALETTE[(row - 1) as usize];
@@ -566,6 +600,7 @@ impl Engine {
                 self.active.clear();
                 self.fx_on.clear();
                 self.pos.clear();
+                self.kill_group = None;
             }
             Command::PageSet { page } => self.page = page,
         }
@@ -631,7 +666,8 @@ impl Engine {
                     continue; // flash solo : les autres mémoires sont masquées pendant l'appui
                 }
                 let Some(v) = self.memories.get(&a.slot).and_then(|m| m.values.get(&fx.id)) else { continue };
-                let k = a.weight * self.mem_level(a.slot.0, a.slot.1);
+                // Couche 7 : FLASH tenu = mémoires actives à 100 % (fader et mute de colonne ignorés).
+                let k = if self.flash && a.target > 0.0 { 1.0 } else { a.weight * self.mem_level(a.slot.0, a.slot.1) };
                 if let Some(l) = v.level {
                     level = level.max(l as f32 / 100.0 * k); // HTP
                 }
@@ -647,8 +683,11 @@ impl Engine {
             // Couche 6 : effets. Intensité multipliée, couleur et position remplacées ou décalées.
             for (l, targets) in &layers {
                 let Some(&(i, n)) = targets.get(fx.id.as_str()) else { continue };
+                // Grouper : des paquets de `group` projecteurs partagent rang et phase.
+                let g = l.group.max(1) as usize;
+                let (i, n) = (i / g, n.div_ceil(g));
                 let dir = if l.reverse { -1.0 } else { 1.0 };
-                let t = self.beats * l.rate as f64;
+                let t = self.beats * l.rate as f64 + l.start as f64 / 100.0;
                 let p = (t - dir * l.spread as f64 / 100.0 * i as f64 / n as f64).rem_euclid(1.0);
                 let w = match l.shape {
                     Shape::Chase => {
@@ -673,12 +712,30 @@ impl Engine {
                             Shape::Eight => (a.sin(), (2.0 * a).sin()),
                             Shape::TiltSwing => (0.0, a.sin()),
                             Shape::PanSwing => (a.sin(), 0.0),
+                            // Le tilt remonte aux deux bouts de la course, comme un pendule.
+                            Shape::Pendulum => (a.sin(), a.sin().powi(2) - 0.5),
+                            Shape::Square => {
+                                // Quatre côtés parcourus à vitesse constante, départ en haut à gauche.
+                                let s = (p * 4.0).fract() * 2.0 - 1.0;
+                                match (p * 4.0) as u8 {
+                                    0 => (s, 1.0),
+                                    1 => (1.0, -s),
+                                    2 => (-s, -1.0),
+                                    _ => (-1.0, s),
+                                }
+                            }
                             _ => (2.0 * w as f64 - 1.0, 0.0),
                         };
                         pan = (pan + amp * 0.5 * dx as f32).clamp(0.0, 1.0);
                         tilt = (tilt + amp * 0.5 * dy as f32).clamp(0.0, 1.0);
                     }
                 }
+            }
+            // Couche 7 : FLASH KILL + pad de groupe = seul ce groupe garde son intensité.
+            if let Some(g) = &self.kill_group
+                && !self.patch.groups.iter().any(|x| &x.id == g && x.members.contains(&fx.id))
+            {
+                level = 0.0;
             }
             // Couche 8 : master et noir.
             let intensity = level * global;
@@ -1003,6 +1060,7 @@ pub(crate) mod tests {
             name: format!("M {col}.{row}"),
             fade_ms,
             behavior,
+            pad_color: None,
             values: values.iter().map(|(f, c, l)| (f.to_string(), MemValue { color: *c, level: *l })).collect(),
         }
     }
@@ -1157,6 +1215,8 @@ pub(crate) mod tests {
             amp: 100,
             spread: 0,
             reverse: false,
+            group: 0,
+            start: 0,
             min: 0,
             max: 100,
             color1: Rgb::new(255, 0, 0),
@@ -1299,13 +1359,13 @@ pub(crate) mod tests {
     #[test]
     fn position_xy_is_16_bit_and_respects_invert_and_limits() {
         let mut e = mover_engine(FixtureSettings { invert_tilt: true, pan_min: 0, pan_max: 50, ..Default::default() });
-        e.apply(Command::PositionXy { fixtures: vec!["m1".into()], pan: 1.0, tilt: 0.25 }).unwrap();
+        e.apply(Command::PositionXy { fixtures: vec!["m1".into()], pan: 1.0, tilt: 0.25, sym: false }).unwrap();
         let o = e.tick(25);
         let pan = (o.frame.get(1, 20) as u16) << 8 | o.frame.get(1, 21) as u16;
         let tilt = (o.frame.get(1, 22) as u16) << 8 | o.frame.get(1, 23) as u16;
         assert_eq!(pan, 32768, "pan plein = limite haute (50 %)");
         assert_eq!(tilt, 49151, "tilt 25 % inversé = 75 %");
-        assert!(e.apply(Command::PositionXy { fixtures: vec![], pan: 1.5, tilt: 0.0 }).is_err());
+        assert!(e.apply(Command::PositionXy { fixtures: vec![], pan: 1.5, tilt: 0.0, sym: false }).is_err());
     }
 
     #[test]
@@ -1408,6 +1468,69 @@ pub(crate) mod tests {
         assert_eq!(e.tick(25).frame.get(1, 40), 200, "dimmer plein = haut de la plage");
         e.apply(Command::Fader { col: 1, value: 50 }).unwrap();
         assert_eq!(e.tick(25).frame.get(1, 40), 105);
+    }
+
+    #[test]
+    fn flash_all_memories_full() {
+        let mut e = with_mems(vec![mem(1, 7, 1, MemBehavior::Toggle, 0, &[("f2", None, Some(100))])]);
+        e.apply(Command::PadPress { col: 7, row: 1 }).unwrap();
+        e.apply(Command::Fader { col: 7, value: 20 }).unwrap();
+        assert_eq!(ch(&mut e, 4), 51);
+        e.apply(Command::Flash { down: true }).unwrap();
+        assert_eq!(ch(&mut e, 4), 255, "FLASH tenu : mémoire active à 100 %");
+        e.apply(Command::Flash { down: false }).unwrap();
+        assert_eq!(ch(&mut e, 4), 51);
+    }
+
+    #[test]
+    fn flash_kill_isolates_group() {
+        let mut e = engine();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap(); // Face : f1, f2
+        e.apply(Command::Fader { col: 3, value: 100 }).unwrap(); // Contre : f3
+        e.apply(Command::FlashKill { down: true }).unwrap();
+        assert_eq!(ch(&mut e, 11), 255, "FLASH KILL seul ne coupe rien");
+        e.apply(Command::PadPress { col: 3, row: 2 }).unwrap();
+        let o = e.tick(25);
+        assert_eq!((o.frame.get(1, 4), o.frame.get(1, 11)), (0, 255), "seul le Contre reste allumé");
+        assert!(!e.surface().columns[2].pads[1].active, "le pad n'a pas changé la couleur");
+        e.apply(Command::FlashKill { down: false }).unwrap();
+        assert_eq!(ch(&mut e, 4), 255);
+    }
+
+    #[test]
+    fn group_and_start_shift_effect_phase() {
+        // Grouper par 2 : f1 et f2 forment un seul paquet et clignotent ensemble malgré le décalage.
+        let mut e = lit_with_fx(vec![EffectLayer { spread: 50, group: 2, target: Target::Group { id: "grp-A".into() }, ..layer(FxAttr::Dimmer, Shape::Flash) }]);
+        let o = e.tick(0);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 4)), (255, 255));
+        // Départ à 50 % : le flash commence dans sa moitié éteinte.
+        let mut e = lit_with_fx(vec![EffectLayer { start: 50, ..layer(FxAttr::Dimmer, Shape::Flash) }]);
+        assert_eq!(e.tick(0).frame.get(1, 4), 0);
+    }
+
+    #[test]
+    fn symmetry_mirrors_second_half_and_square_walks_corners() {
+        let mut p = sample_patch();
+        let mode = p.profiles.iter().find(|x| x.id == "generic-mover").unwrap().modes[0].name.clone();
+        for (id, addr) in [("m1", 20), ("m2", 30)] {
+            p.fixtures.push(Fixture { mode_name: mode.clone(), footprint: 8, ..fixture(id, "generic-mover", 8, addr) });
+        }
+        let mut e = Engine::new();
+        e.apply(Command::SetPatch { patch: p.clone() }).unwrap();
+        e.apply(Command::PositionXy { fixtures: vec!["m1".into(), "m2".into()], pan: 0.2, tilt: 0.7, sym: true }).unwrap();
+        let v = e.tick(25).fixtures;
+        let get = |id: &str| v.iter().find(|f| f.id == id).unwrap().clone();
+        assert!((get("m1").pan - 0.2).abs() < 1e-6 && (get("m2").pan - 0.8).abs() < 1e-6 && get("m2").tilt == 0.7);
+
+        let mut e = Engine::new(); // temps musical à zéro
+        e.apply(Command::SetPatch { patch: p }).unwrap();
+        with_fx(&mut e, vec![EffectLayer { target: Target::All, amp: 100, ..layer(FxAttr::Position, Shape::Square) }]);
+        e.apply(Command::EffectToggle { slot: 1 }).unwrap();
+        let m1 = |e: &mut Engine, dt| e.tick(dt).fixtures.into_iter().find(|f| f.id == "m1").unwrap();
+        let a = m1(&mut e, 0);
+        assert!((a.pan - 0.0).abs() < 1e-4 && (a.tilt - 1.0).abs() < 1e-4, "coin haut-gauche : {a:?}");
+        let b = m1(&mut e, 125); // un quart de cycle (1 temps = 500 ms)
+        assert!((b.pan - 1.0).abs() < 1e-4 && (b.tilt - 1.0).abs() < 1e-4, "coin haut-droit : {b:?}");
     }
 
     #[test]

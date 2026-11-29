@@ -301,7 +301,7 @@ impl ShowStore {
     /// Mémoires du show (une mémoire = une ligne `memories` + son cue 1 qui porte les valeurs partielles).
     pub fn load_memories(&self) -> Result<Vec<Memory>> {
         let mut st = self.conn.prepare(
-            "SELECT m.id, m.page, m.col, m.row, m.name, m.fade_ms, m.behavior, c.values_json
+            "SELECT m.id, m.page, m.col, m.row, m.name, m.fade_ms, m.behavior, c.values_json, m.pad_color
              FROM memories m LEFT JOIN cues c ON c.memory_id = m.id AND c.position = 1
              ORDER BY m.page, m.col, m.row",
         )?;
@@ -315,14 +315,16 @@ impl ShowStore {
                 r.get::<_, u32>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, page, col, row, name, fade_ms, behavior, values) = row?;
+            let (id, page, col, row, name, fade_ms, behavior, values, pad_color) = row?;
             let behavior = serde_json::from_value(serde_json::Value::String(behavior))?;
             let values = values.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_default();
-            out.push(Memory { id, page, col, row, name, fade_ms, behavior, values });
+            let pad_color = pad_color.as_deref().and_then(luma_model::Rgb::parse); // format garanti par le CHECK de la table
+            out.push(Memory { id, page, col, row, name, fade_ms, behavior, pad_color, values });
         }
         Ok(out)
     }
@@ -334,8 +336,8 @@ impl ShowStore {
         for m in memories {
             let behavior = serde_json::to_value(m.behavior)?.as_str().unwrap_or("toggle").to_string();
             tx.execute(
-                "INSERT INTO memories(id, page, col, row, name, fade_ms, behavior) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![m.id, m.page, m.col, m.row, m.name, m.fade_ms, behavior],
+                "INSERT INTO memories(id, page, col, row, name, fade_ms, behavior, pad_color) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![m.id, m.page, m.col, m.row, m.name, m.fade_ms, behavior, m.pad_color.map(|c| c.hex())],
             )?;
             tx.execute(
                 "INSERT INTO cues(id, memory_id, position, values_json) VALUES (?1, ?2, 1, ?3)",
@@ -559,6 +561,7 @@ mod tests {
             name: "Ballade".into(),
             fade_ms: 1500,
             behavior: MemBehavior::FlashSolo,
+            pad_color: Some(Rgb::new(1, 2, 3)),
             values: [("fx0".to_string(), MemValue { color: Some(Rgb::new(0, 64, 255)), level: None })].into_iter().collect(),
         };
         s.save_memories(std::slice::from_ref(&m)).unwrap();

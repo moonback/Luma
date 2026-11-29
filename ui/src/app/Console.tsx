@@ -12,8 +12,16 @@ import type { Command, Snapshot } from "../engine/types";
 /** Surface de jeu (S01, partie gauche) : 8 colonnes × 8 pads couleur, faders, mute, master, noir. */
 type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
 
+/** Couleurs proposées pour un pad mémoire (mêmes teintes que les pads de groupe). */
+const PAD_COLORS: [string, string][] = [
+  ["#ffffff", "blanc"], ["#ff0000", "rouge"], ["#ff6000", "orange"], ["#ffc800", "jaune"],
+  ["#00ff00", "vert"], ["#0040ff", "bleu"], ["#a000ff", "violet"], ["#ff008c", "rose"],
+];
+
 export function Console({ snap, send, link, run }: { snap: Snapshot; send: (c: Command) => void; link: EngineLink; run: Run }) {
   const [rec, setRec] = useState(false);
+  // Mémoire en cours de déplacement : le prochain pad mémoire touché la reçoit.
+  const [moving, setMoving] = useState<[number, number, number] | null>(null);
   const cols = snap.surface.columns;
   const page = snap.surface.page;
   const pads: PadData[] = [];
@@ -30,6 +38,12 @@ export function Console({ snap, send, link, run }: { snap: Snapshot; send: (c: C
   const at = (i: number) => ({ col: (i % 8) + 1, row: Math.floor(i / 8) + 1 });
   const press = (i: number) => {
     const { col, row } = at(i);
+    if (moving) {
+      const from = moving;
+      setMoving(null);
+      if (cols[col - 1].role === "memory") void run(link.memoryMove(from, [page, col, row]), `Mémoire déplacée en ${page}·${col}.${row}`);
+      return;
+    }
     if (rec && cols[col - 1].role === "memory") {
       setRec(false);
       void run(link.memoryRecord(page, col, row), `Mémoire ${col}.${row} enregistrée`);
@@ -57,6 +71,17 @@ export function Console({ snap, send, link, run }: { snap: Snapshot; send: (c: C
       { label: "Fondu : 1 s", onSelect: () => fade(1000, i) },
       { label: "Fondu : 3 s", onSelect: () => fade(3000, i) },
       { label: "", separator: true },
+      {
+        label: "Renommer…",
+        onSelect: () => {
+          const name = prompt("Nom de la mémoire", cols[col - 1].pads[row - 1].label ?? "");
+          if (name?.trim()) void run(link.memoryUpdate(page, col, row, { name }));
+        },
+      },
+      ...PAD_COLORS.map(([hex, name]) => ({ label: `Couleur du pad : ${name}`, onSelect: () => void run(link.memoryColor(page, col, row, hex)) })),
+      { label: "Couleur du pad : automatique", onSelect: () => void run(link.memoryColor(page, col, row, null)) },
+      { label: "Déplacer… (touchez ensuite un pad mémoire vide)", onSelect: () => setMoving([page, col, row]) },
+      { label: "", separator: true },
       { label: "Effacer la mémoire", danger: true, onSelect: () => void run(link.memoryDelete(page, col, row), `Mémoire ${col}.${row} effacée`) },
     ];
   };
@@ -72,7 +97,11 @@ export function Console({ snap, send, link, run }: { snap: Snapshot; send: (c: C
           Remettre à zéro
         </Button>
         <span className="ml-auto text-xs text-text-muted" aria-live="polite">
-          {rec ? "Touchez un pad mémoire pour y enregistrer l'état actuel" : "Clic droit sur une mémoire : comportement, fondu"}
+          {moving
+            ? `Touchez un pad mémoire vide pour y déplacer la mémoire ${moving[1]}.${moving[2]}`
+            : rec
+              ? "Touchez un pad mémoire pour y enregistrer l'état actuel"
+              : "Clic droit sur une mémoire : nom, couleur, comportement, fondu, déplacer"}
         </span>
       </div>
 

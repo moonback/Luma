@@ -299,6 +299,9 @@ pub struct Memory {
     pub name: String,
     pub fade_ms: u32,
     pub behavior: MemBehavior,
+    /// Couleur du pad choisie à la main (sinon déduite du contenu).
+    #[serde(default)]
+    pub pad_color: Option<Rgb>,
     /// Par projecteur (id) ; les projecteurs absents ne sont pas touchés.
     pub values: std::collections::BTreeMap<String, MemValue>,
 }
@@ -306,6 +309,9 @@ pub struct Memory {
 impl Memory {
     /// Couleur du pad : la couleur la plus lumineuse contenue, ou blanc si la mémoire n'a pas de couleur.
     pub fn pad_color(&self) -> Rgb {
+        if let Some(c) = self.pad_color {
+            return c;
+        }
         self.values
             .values()
             .filter_map(|v| v.color)
@@ -331,6 +337,10 @@ pub enum Shape {
     Eight,
     PanSwing,
     TiltSwing,
+    /// Balancier pan dont le tilt remonte aux deux extrémités.
+    Pendulum,
+    /// Tour d'un carré à vitesse constante.
+    Square,
 }
 
 /// Ce que module une couche.
@@ -365,6 +375,12 @@ pub struct EffectLayer {
     pub spread: u8,
     #[serde(default)]
     pub reverse: bool,
+    /// Grouper : les projecteurs vont par paquets de N qui partagent la même phase (0 ou 1 = aucun).
+    #[serde(default)]
+    pub group: u8,
+    /// Départ : décalage de phase de toute la couche, 0..=100 % d'un cycle.
+    #[serde(default)]
+    pub start: u8,
     /// Bornes de l'intensité modulée, 0..=100.
     pub min: u8,
     pub max: u8,
@@ -393,7 +409,7 @@ impl Effect {
             if !(l.rate.is_finite() && (0.0625..=16.0).contains(&l.rate)) {
                 return Err(format!("« {} » : vitesse hors de 1/16 à 16 cycles par temps", self.name));
             }
-            if l.amp > 100 || l.spread > 100 || l.min > l.max || l.max > 100 {
+            if l.amp > 100 || l.spread > 100 || l.start > 100 || l.min > l.max || l.max > 100 {
                 return Err(format!("« {} » : amplitude, décalage ou min/max hors de 0 à 100", self.name));
             }
         }
@@ -433,6 +449,8 @@ pub fn factory_effects() -> Vec<Effect> {
         amp: 100,
         spread,
         reverse: false,
+        group: 0,
+        start: 0,
         min: 0,
         max: 100,
         color1: Rgb::new(255, 0, 0),

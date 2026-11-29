@@ -7,7 +7,7 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | | faites | partielles | à faire |
 | --- | --- | --- | --- |
 | Fonctionnalités **indispensables** (79) | 24 | 28 | 27 |
-| Toutes fonctionnalités (174 hors périmètre exclu) | 30 | 38 | 106 |
+| Toutes fonctionnalités (174 hors périmètre exclu) | 32 | 38 | 104 |
 
 **Règles qui valent pour chaque lot** :
 - Le moteur est testé avant l'interface (TDD sur les règles de fusion).
@@ -100,11 +100,18 @@ C'est la condition pour piloter de vrais parcs (lyres, barres LED, stroboscopes)
 - **Export et import** du patch (format propre), CSV/XLSX, plan de feu en PDF.
 - **Plan 2D** : sélection (clic, rectangle, Ctrl+A, flèches), panneau projecteur (couleur, dimmer, strobe, roue, gobo), alignement et répartition.
 
-### Lot 8 : Effets et lyres en direct (M) — 1re partie livrée
+### Lot 8 : Effets et lyres en direct (M) — 1re et 2e parties livrées
 
 **Livré le 29/11/2026** : couche 6 du moteur (intensité multipliée, couleur et position remplacées ou décalées), écran Effets (1 à 8 couches : forme, cible tous/pairs/impairs/groupe, vitesse, amplitude, décalage, sens, min/max, 2 couleurs), 8 effets d'usine écrits pour Luma + restauration, boutons E1–E8 sur la console, effets exclusifs ou superposés, vitesse globale, TAP tempo, pad XY (souris et clavier) par groupe de lyres, positions mémorisées, figures cercle, huit, balancier pan et tilt.
 
-**Reste à faire** : paramètres grouper, fondu, départ ; sélection ordonnée ; formes pendule et carré ; presets de position prédéfinis, colonne POS, symétrie ; colonne FX ; bouton multifonction ; disposition éditable de la surface ; menu mémoire complet (renommer, couleur, déplacer, effet lié, cues) ; REC et effets depuis l'APC.
+**2e partie livrée le 29/11/2026** : paramètres grouper et départ, formes pendule et carré, symétrie SYM, couche 7 du moteur (FLASH : mémoires actives à 100 % ; FLASH KILL + pad : seul ce groupe reste allumé), bouton multifonction (TAP, FLASH, FLASH KILL, PAGE +1), menu mémoire (renommer, couleur du pad, déplacer).
+
+**Reste à faire** :
+- disposition éditable de la surface (S23), puis colonnes FX et POS : c'est le plus gros morceau restant, à traiter comme un lot à part ;
+- paramètre fondu, sélection ordonnée ;
+- presets de position prédéfinis : à définir après un essai sur lyre réelle (lot 6), sinon « Face » ou « Sol » ne pointeraient nulle part de fiable ;
+- GO dans le bouton multifonction (attend les cues multiples) ; effet lié et cues multiples des mémoires ;
+- REC et lancement des effets depuis l'APC (à faire avec le contrôleur branché).
 
 - **Éditeur d'effets à couches** :
   - formes : sinus, flash, triangle, montée, descente, un par un, aléatoire, fixe ;

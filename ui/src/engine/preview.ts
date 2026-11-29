@@ -22,7 +22,7 @@ const PROFILES: Profile[] = [
 ];
 
 const SETTINGS: FixtureSettings = { invert_pan: false, invert_tilt: false, swap: false, pan_min: 0, pan_max: 100, tilt_min: 0, tilt_max: 100 };
-const LAYER: EffectLayer = { attr: "dimmer", shape: "sine", target: { kind: "all" }, rate: 1, amp: 100, spread: 0, reverse: false, min: 0, max: 100, color1: "#ff0000", color2: "#0040ff" };
+const LAYER: EffectLayer = { attr: "dimmer", shape: "sine", target: { kind: "all" }, rate: 1, amp: 100, spread: 0, reverse: false, group: 0, start: 0, min: 0, max: 100, color1: "#ff0000", color2: "#0040ff" };
 // Noms seulement (affichage) : les vrais effets d'usine et leur rendu sont dans le moteur Rust.
 const FACTORY: Effect[] = ["Respiration", "Vague", "Chenillard", "Stroboscope", "Scintillement", "Bicolore", "Cercle", "Balancier"].map((name, i) => ({
   id: `fx-usine-${i}`, name, factory: true, layers: [{ ...LAYER, attr: i >= 6 ? "position" : i === 5 ? "color" : "dimmer", shape: i === 6 ? "circle" : i === 7 ? "pan_swing" : "sine" }],
@@ -101,7 +101,7 @@ export function browserPreviewLink(): EngineLink {
       case "effect_stop_all": fxOn = []; break;
       case "effect_speed": speed = c.value; break;
       case "effect_stack": stack = c.on; if (!c.on) fxOn = fxOn.slice(-1); break;
-      case "position_xy": c.fixtures.forEach((id) => pos.set(id, { pan: c.pan, tilt: c.tilt })); break;
+      case "position_xy": c.fixtures.forEach((id, i) => pos.set(id, { pan: c.sym && i >= Math.ceil(c.fixtures.length / 2) ? 1 - c.pan : c.pan, tilt: c.tilt })); break;
       case "position_recall": Object.entries(positions.find((p) => p.id === c.id)?.values ?? {}).forEach(([k, v]) => pos.set(k, v)); break;
     }
   };
@@ -173,6 +173,8 @@ export function browserPreviewLink(): EngineLink {
     memoryRecord: async () => { throw new Error(NOT_HERE); },
     memoryUpdate: async () => { throw new Error(NOT_HERE); },
     memoryDelete: async () => { throw new Error(NOT_HERE); },
+    memoryColor: async () => { throw new Error(NOT_HERE); },
+    memoryMove: async () => { throw new Error(NOT_HERE); },
     async patchDelete(ids) {
       patch.fixtures = patch.fixtures.filter((f) => !ids.includes(f.id));
       patch.groups.forEach((grp) => (grp.members = grp.members.filter((m) => !ids.includes(m))));

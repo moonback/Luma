@@ -61,7 +61,9 @@ export type Command =
   | { type: "effect_speed"; value: number }
   | { type: "effect_stack"; on: boolean }
   | { type: "tap" }
-  | { type: "position_xy"; fixtures: string[]; pan: number; tilt: number }
+  | { type: "position_xy"; fixtures: string[]; pan: number; tilt: number; sym?: boolean }
+  | { type: "flash"; down: boolean }
+  | { type: "flash_kill"; down: boolean }
   | { type: "position_recall"; id: string };
 
 export type Attr =
@@ -95,7 +97,7 @@ export interface FixtureSettings {
   tilt_max: number;
 }
 
-export type Shape = "sine" | "flash" | "triangle" | "ramp_up" | "ramp_down" | "chase" | "random" | "fixed" | "circle" | "eight" | "pan_swing" | "tilt_swing";
+export type Shape = "sine" | "flash" | "triangle" | "ramp_up" | "ramp_down" | "chase" | "random" | "fixed" | "circle" | "eight" | "pan_swing" | "tilt_swing" | "pendulum" | "square";
 export type FxAttr = "dimmer" | "color" | "position";
 export type Target = { kind: "all" } | { kind: "even" } | { kind: "odd" } | { kind: "group"; id: string };
 export interface EffectLayer {
@@ -106,6 +108,8 @@ export interface EffectLayer {
   amp: number;
   spread: number;
   reverse: boolean;
+  group: number; // paquets de N projecteurs en phase (0 = aucun)
+  start: number; // décalage de départ, % d'un cycle
   min: number;
   max: number;
   color1: Hex;
@@ -245,5 +249,6 @@ export interface Memory {
   name: string;
   fade_ms: number;
   behavior: MemBehavior;
+  pad_color: Hex | null;
   values: Record<string, { color: Hex | null; level: number | null }>;
 }

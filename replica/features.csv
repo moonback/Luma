@@ -68,19 +68,19 @@ Mémoires : REC Mémoire sur pad (64 = 8x8),live,must,yes,yes,"REC mémoire puis
 Mémoires partielles (ne modifient que leur contenu),live,must,yes,yes,"seuls les projecteurs allumés et leurs attributs entrent ; testé (couleur seule, niveau seul)"
 Comportement mémoire interrupteur / flash / flash solo,live,should,yes,yes,testé moteur + menu clic droit
 Fondu par mémoire,live,must,yes,partial,"fondu d'intensité (0, 1, 3 s au menu ; 0–60 s via l'API), repart de l'état atteint ; la couleur bascule sans fondu"
-Menu mémoire : renommer / couleur / déplacer / effacer / effet lié,live,should,yes,partial,"comportement, fondu, effacer ; pas encore renommer, couleur, déplacer, effet lié"
+Menu mémoire : renommer / couleur / déplacer / effacer / effet lié,live,should,yes,partial,"renommer, couleur du pad (ou automatique), déplacer vers un pad vide, comportement, fondu, effacer ; pas d'effet lié"
 Contenu d'une mémoire éditable (projecteur x paramètre),live,could,yes,no,
 Cues multiples par mémoire + enchaînement auto / boucle,live,could,yes,no,
 Export / import d'un cue,live,could,yes,no,
 Mémoires par défaut (une colonne par groupe),live,should,yes,no,
-Bouton multifonction TAP / GO / FLASH / FLASH KILL / PAGE+1,live,should,yes,no,
+Bouton multifonction TAP / GO / FLASH / FLASH KILL / PAGE+1,live,should,yes,partial,"TAP, FLASH, FLASH KILL, PAGE +1 (rôle gardé par poste) ; pas GO (pas encore de cues)"
 TAP tempo pour la vitesse des effets,live,must,yes,yes,"moyenne sur 4 intervalles, horloge du moteur ; testé moteur"
-Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4 (dont position XY), 5, 6 (effets) et 8 ; timeline, IA, flash global à venir"
+Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4 (dont position XY), 5, 6 (effets), 7 (FLASH, FLASH KILL) et 8 ; timeline, IA et overrides de séquence à venir"
 Override manuel temporaire pendant la lecture d'une séquence,engine,should,yes,no,
 Effets exclusifs ou superposés,engine,should,yes,yes,"exclusifs par défaut, option Superposer ; testé moteur"
 Éditeur d'effets à couches,effects,must,yes,yes,"écran Effets : 1 à 8 couches, enregistrées dans le show"
 Formes : sinus / flash / triangle / montée / descente / un par un / aléatoire / fixe,effects,must,yes,yes,"toutes, testées moteur (sinus, flash, un par un, aléatoire déterministe…)"
-Paramètres VIT / AMP / DÉC / GROUPER / SENS / FONDU / DÉPART / MIN / MAX,effects,must,yes,partial,"vitesse, amplitude, décalage, sens, min, max ; pas grouper, fondu, départ"
+Paramètres VIT / AMP / DÉC / GROUPER / SENS / FONDU / DÉPART / MIN / MAX,effects,must,yes,partial,"vitesse, amplitude, décalage, grouper, sens, départ, min, max ; pas fondu"
 Cibles Tous / Pair / Impair / groupes / sélection ordonnée,effects,must,yes,partial,"tous, pairs, impairs, groupes A–H ; pas de sélection ordonnée"
 Couleurs de couche (color1 / color2),effects,must,yes,yes,
 Lecture en boucle ou une fois,effects,should,yes,no,
@@ -89,11 +89,11 @@ Assignation aux boutons E1-E8,effects,must,yes,yes,"écran Effets + boutons E1�
 Effets d'usine (strobe / pulse / permut / chenillard...) + restaurer,effects,must,yes,yes,"8 effets écrits pour Luma (Respiration, Vague, Chenillard, Stroboscope, Scintillement, Bicolore, Cercle, Balancier) + restaurer"
 Dupliquer / exporter / importer un effet,effects,should,yes,no,
 Vitesse globale des effets,effects,must,yes,yes,"÷4 à ×4 autour du tempo"
-Formes Pan/Tilt : cercle / huit / infini / balancier / pendule / carré,movers,should,yes,partial,"cercle, huit, balancier pan, balancier tilt ; pas pendule ni carré"
+Formes Pan/Tilt : cercle / huit / infini / balancier / pendule / carré,movers,should,yes,yes,"cercle, huit (= infini), balancier pan et tilt, pendule, carré ; testé moteur (pas sur lyre réelle)"
 Pad XY de position lyre + centre,movers,must,yes,partial,"souris + clavier (flèches, Maj, Origine), bouton Centre ; pas de molette"
 Presets de position (Centre / Face / Sol / Plafond / Gauche / Droite + perso),movers,should,yes,partial,"positions personnelles mémorisées et rappelées ; pas de presets prédéfinis"
 Colonne POS (positions enregistrées sur pads),movers,should,yes,no,
-Symétrie SYM (miroir pan),movers,should,yes,no,
+Symétrie SYM (miroir pan),movers,should,yes,yes,"la seconde moitié des lyres visées reçoit le pan en miroir ; testé moteur"
 Effets rapides lyres avec déphasage,movers,could,yes,no,
 Pilotage des lyres à la manette (Xbox / PS),movers,could,yes,no,
 Playlist : ajout audio / vidéo / image,player,must,yes,no,

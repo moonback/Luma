@@ -14,6 +14,15 @@ export function moverIds(patch: Patch): string[] {
     .map((f) => f.id);
 }
 
+type Multi = "tap" | "flash" | "flash_kill" | "page";
+const MULTI: Record<Multi, string> = { tap: "TAP", flash: "FLASH", flash_kill: "FLASH KILL", page: "PAGE +1" };
+const MULTI_HELP: Record<Multi, string> = {
+  tap: "Tapez en rythme pour régler le tempo",
+  flash: "Tenu : les mémoires actives passent à 100 %",
+  flash_kill: "Tenu, puis touchez un pad de groupe : seul ce groupe reste allumé",
+  page: "Page suivante de la surface (20 → 1)",
+};
+
 const speedLabel = (v: number) => `×${Number((2 ** ((v - 50) / 25)).toFixed(2))}`;
 
 /** Jeu en direct (S16/S19) : boutons E1–E8, vitesse, TAP, pad XY des lyres et positions. */
@@ -23,6 +32,12 @@ export function FxPanel({ snap, patch, send, link, run }: { snap: Snapshot; patc
   const groups = patch.groups.filter((g) => g.members.some((m) => movers.includes(m)));
   const [target, setTarget] = useState("all");
   const [positions, setPositions] = useState<Position[]>([]);
+  const [sym, setSym] = useState(false);
+  // Rôle du bouton multifonction : réglage de ce poste, gardé d'une session à l'autre.
+  const [multi, setMulti] = useState<Multi>(() => {
+    const v = localStorage.getItem("luma.multi");
+    return v && v in MULTI ? (v as Multi) : "tap";
+  });
   const targets = target === "all" ? movers : (patch.groups.find((g) => g.id === target)?.members.filter((m) => movers.includes(m)) ?? []);
 
   useEffect(() => {
@@ -32,7 +47,17 @@ export function FxPanel({ snap, patch, send, link, run }: { snap: Snapshot; patc
   // Le pad affiche la position du premier projecteur visé (moteur = vérité, effets compris).
   const first = snap.fixtures.find((f) => f.id === targets[0]);
   const move = (pan: number, tilt: number) => {
-    if (targets.length) send({ type: "position_xy", fixtures: targets, pan: Math.min(1, Math.max(0, pan)), tilt: Math.min(1, Math.max(0, tilt)) });
+    if (targets.length) send({ type: "position_xy", fixtures: targets, pan: Math.min(1, Math.max(0, pan)), tilt: Math.min(1, Math.max(0, tilt)), sym });
+  };
+  const multiDown = () => {
+    if (multi === "tap") send({ type: "tap" });
+    else if (multi === "flash") send({ type: "flash", down: true });
+    else if (multi === "flash_kill") send({ type: "flash_kill", down: true });
+    else send({ type: "page_set", page: (snap.surface.page % 20) + 1 });
+  };
+  const multiUp = () => {
+    if (multi === "flash") send({ type: "flash", down: false });
+    else if (multi === "flash_kill") send({ type: "flash_kill", down: false });
   };
 
   return (
@@ -77,18 +102,55 @@ export function FxPanel({ snap, patch, send, link, run }: { snap: Snapshot; patc
         <Button size="sm" variant="ghost" icon={<Square size={12} />} disabled={!fx.slots.some((s) => s.active)} onClick={() => send({ type: "effect_stop_all" })}>
           Stop
         </Button>
+        <span className="ml-auto inline-flex items-center gap-1">
+          <select
+            aria-label="Rôle du bouton multifonction"
+            value={multi}
+            onChange={(e) => {
+              setMulti(e.target.value as Multi);
+              localStorage.setItem("luma.multi", e.target.value);
+            }}
+            className="h-7 rounded-sm border border-border-input bg-surface-3 px-1 text-xs text-text"
+          >
+            {Object.entries(MULTI).map(([v, l]) => (
+              <option key={v} value={v}>{l}</option>
+            ))}
+          </select>
+          <Button
+            size="sm"
+            variant="secondary"
+            title={MULTI_HELP[multi]}
+            onPointerDown={multiDown}
+            onPointerUp={multiUp}
+            onPointerLeave={multiUp}
+            onKeyDown={(e) => {
+              if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+                e.preventDefault();
+                multiDown();
+              }
+            }}
+            onKeyUp={(e) => (e.key === " " || e.key === "Enter") && multiUp()}
+          >
+            {MULTI[multi]}
+          </Button>
+        </span>
       </div>
 
       {movers.length > 0 && (
         <div className="flex gap-3 border-t border-border pt-2">
           <XyPad pan={first?.pan ?? 0.5} tilt={first?.tilt ?? 0.5} disabled={!targets.length} onMove={move} />
           <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <Select
-              label="Lyres pilotées"
-              value={target}
-              onChange={setTarget}
-              options={[{ value: "all", label: `Toutes (${movers.length})` }, ...groups.map((g) => ({ value: g.id, label: `${g.code} · ${g.name}` }))]}
-            />
+            <span className="flex items-end gap-2">
+              <Select
+                label="Lyres pilotées"
+                value={target}
+                onChange={setTarget}
+                options={[{ value: "all", label: `Toutes (${movers.length})` }, ...groups.map((g) => ({ value: g.id, label: `${g.code} · ${g.name}` }))]}
+              />
+              <Toggle pressed={sym} onPressedChange={setSym} title="La seconde moitié des lyres visées reçoit le pan en miroir">
+                SYM
+              </Toggle>
+            </span>
             <div className="flex max-h-16 flex-wrap gap-1 overflow-auto" role="group" aria-label="Positions mémorisées">
               {positions.length === 0 && <span className="text-xs text-text-muted">Aucune position : placez les lyres puis « Mémoriser ».</span>}
               {positions.map((p) => (

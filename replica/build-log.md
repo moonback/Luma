@@ -141,3 +141,17 @@
 - **Non vérifié** : les nouvelles commandes n'ont pas été cliquées dans la fenêtre Tauri (logique couverte par les tests `luma-app`) ; l'historique d'annulation n'est pas simulé par l'aperçu navigateur.
 - **Non fait** (voir `ROADMAP.md`) : OFL/QLC+ embarqués (téléchargement de fichiers tiers à valider), imports OFL/grandMA/GDTF, UV, calibration des roues, bande strobe, familles, XLSX/PDF, panneau projecteur.
 - **Fonctionnalités indispensables** (79) : 24 faites, 28 partielles, 27 à faire.
+
+## 2026-11-29 : lot 8, deuxième partie (direct et mémoires)
+
+- **Moteur** :
+  - couches d'effet : « grouper par N » (paquets en phase) et « départ » (décalage de toute la couche) ;
+  - figures pendule et carré ;
+  - symétrie SYM sur le pad XY (pan en miroir pour la seconde moitié des lyres visées) ;
+  - couche 7 : FLASH tenu (mémoires actives à 100 %, fader et mute ignorés) et FLASH KILL tenu + pad de groupe (seul ce groupe garde son intensité, sa couleur ne change pas).
+- **Mémoires** : couleur du pad choisie ou automatique (colonne `memories.pad_color`, schéma inchangé), renommer, déplacer vers un pad mémoire vide.
+- **Interface** : champs « Grouper par » et « Départ » dans l'éditeur d'effets ; bouton SYM ; bouton multifonction TAP / FLASH / FLASH KILL / PAGE +1 (clavier compris, rôle gardé sur le poste) ; menu des mémoires complété, mode « déplacer » sur la surface.
+- **Tests** : 118 tests Rust, 0 échec (dont `flash_all_memories_full` et `flash_kill_isolates_group` de `architecture.md` § 5.3) ; clippy sans nouvel avertissement ; `pnpm --dir ui build` sans erreur ; application de bureau lancée, journal sans erreur.
+- **Vérifié dans l'aperçu à 1280×720** : console (E1–E8, TAP, SYM, bouton multifonction, sans débordement), éditeur d'effets (nouveaux champs et formes). Capture : `clone-screens/S01-console-multifonction-lot8b.jpg`.
+- **Non vérifié** : FLASH, FLASH KILL et le menu mémoire ne sont pas simulés par l'aperçu navigateur (couverts par les tests moteur et `luma-app`) ; rien n'a été cliqué dans la fenêtre Tauri.
+- **Non fait** (voir `ROADMAP.md`) : disposition éditable de la surface et colonnes FX/POS, fondu d'effet, sélection ordonnée, presets de position prédéfinis, GO, effet lié, cues multiples, commandes APC.
