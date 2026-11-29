@@ -23,14 +23,14 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
-    void link.profiles().then(setProfiles);
+    void link.librarySearch("", 100).then(setProfiles);
   }, [link]);
 
   useEffect(() => {
     const query = profileQuery.trim();
     let active = true;
     if (!query) {
-      void link.profiles().then((items) => { if (active) setProfiles(items); });
+      void link.librarySearch("", 100).then((items) => { if (active) setProfiles(items); });
       setLibraryBusy(false);
       return () => { active = false; };
     }
