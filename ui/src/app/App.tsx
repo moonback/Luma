@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cable, FolderOpen, Save, SlidersVertical, Sparkles, Spline } from "lucide-react";
+import { Cable, FolderOpen, ListMusic, Save, SlidersVertical, Sparkles, Spline } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog, Menu, useToast } from "../components/Overlays";
 import { SimBadge, StatusPill } from "../components/Status";
@@ -10,11 +10,12 @@ import { Console } from "./Console";
 import { EffectsView } from "./EffectsView";
 import { FxPanel } from "./FxPanel";
 import { PatchView } from "./PatchView";
+import { PlaylistView } from "./PlaylistView";
 import { OutputView } from "./OutputView";
 import { Plan2D } from "./Plan2D";
 import { useSnapshot } from "./useSnapshot";
 
-type Screen = "console" | "patch" | "effects" | "output";
+type Screen = "console" | "patch" | "effects" | "playlist" | "output";
 
 export function App() {
   const toast = useToast();
@@ -143,6 +144,9 @@ export function App() {
           <Button size="sm" variant={screen === "effects" ? "primary" : "ghost"} icon={<Sparkles size={14} />} aria-current={screen === "effects" ? "page" : undefined} onClick={() => setScreen("effects")}>
             Effets
           </Button>
+          <Button size="sm" variant={screen === "playlist" ? "primary" : "ghost"} icon={<ListMusic size={14} />} aria-current={screen === "playlist" ? "page" : undefined} onClick={() => setScreen("playlist")}>
+            Playlist
+          </Button>
           <Button size="sm" variant={screen === "output" ? "primary" : "ghost"} icon={<Cable size={14} />} aria-current={screen === "output" ? "page" : undefined} onClick={() => setScreen("output")}>
             Sortie
           </Button>
@@ -219,6 +223,8 @@ export function App() {
           </div>
         ) : screen === "output" ? (
           link && <OutputView link={link} snap={snap} run={run} />
+        ) : screen === "playlist" ? (
+          link && <PlaylistView key={epoch} link={link} run={run} />
         ) : screen === "effects" ? (
           link && <EffectsView link={link} patch={view.patch} run={run} />
         ) : (

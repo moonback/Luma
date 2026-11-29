@@ -155,3 +155,18 @@
 - **Vérifié dans l'aperçu à 1280×720** : console (E1–E8, TAP, SYM, bouton multifonction, sans débordement), éditeur d'effets (nouveaux champs et formes). Capture : `clone-screens/S01-console-multifonction-lot8b.jpg`.
 - **Non vérifié** : FLASH, FLASH KILL et le menu mémoire ne sont pas simulés par l'aperçu navigateur (couverts par les tests moteur et `luma-app`) ; rien n'a été cliqué dans la fenêtre Tauri.
 - **Non fait** (voir `ROADMAP.md`) : disposition éditable de la surface et colonnes FX/POS, fondu d'effet, sélection ordonnée, presets de position prédéfinis, GO, effet lié, cues multiples, commandes APC.
+
+## 2026-11-30 : lot 10, première partie (player audio et playlist)
+
+- **Nouveau crate `luma-audio`** (`cpal` 0.18, `symphonia` 0.6, API relues dans leurs sources avant d'écrire le code) :
+  - décodage complet en mémoire (MP3, WAV, FLAC, AAC/M4A, OGG) ;
+  - « deck » testable sans carte son : rééchantillonnage linéaire, mono vers toutes les voies, volume × volume général, fondus, boucle, fin de morceau ;
+  - sortie cpal dans son propre fil ; le fil audio ne bloque jamais (tampon muet si le deck est occupé).
+- **Playlist dans le show** (table `playlist_items`, schéma inchangé) : audio et pauses ; les autres types éventuels sont conservés mais ignorés.
+- **Application** : enchaînement automatique (fil à 20 Hz), décodage hors du verrou de l'application (l'interface ne gèle pas), chargement périmé ignoré si l'utilisateur est passé à autre chose, durée mesurée sans marquer le show modifié, chemins relatifs recalculés à chaque enregistrement.
+- **Interface** : écran Playlist (transport, position, volume général, état de la sortie, pauses, réglages par ligne, « Localiser »), Espace = lecture/pause.
+- **Tests** : 129 tests Rust, 0 échec ; clippy sans nouvel avertissement ; `pnpm --dir ui build` sans erreur ; application de bureau lancée, journal sans erreur.
+- **Essai réel** : sortie « Haut-parleur/Ecouteurs (Realtek High Definition Audio) » ouverte en WASAPI, position de lecture 422 ms après 400 ms (morceau silencieux, rien d'audible).
+- **Vérifié dans l'aperçu à 1280×720** : écran Playlist avec pauses, en-tête sans débordement. Capture : `clone-screens/S04-playlist-lot10.jpg`.
+- **Non vérifié** : aucun MP3, FLAC, AAC ni OGG réel décodé (seul le WAV est testé) ; rien n'a été écouté ni cliqué dans la fenêtre Tauri (le navigateur n'accède pas aux fichiers).
+- **Non fait** (voir `ROADMAP.md`) : vidéo, mode lumière par média, horloge maître du moteur, « avec le son précédent », glisser-déposer, cartouches, départ programmé.

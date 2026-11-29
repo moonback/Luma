@@ -252,3 +252,34 @@ export interface Memory {
   pad_color: Hex | null;
   values: Record<string, { color: Hex | null; level: number | null }>;
 }
+
+// --- Playlist et transport (lot 10) ---
+export type MediaKind = "audio" | "pause";
+export interface PlaylistItem {
+  id: string;
+  kind: MediaKind;
+  title: string;
+  path_rel: string | null;
+  path_abs: string | null;
+  duration_ms: number | null; // pause : null = indéfinie
+  volume: number; // 0..100
+  loop: boolean;
+  fade_in_ms: number;
+  fade_out_ms: number;
+}
+export interface PlaylistEntry extends PlaylistItem {
+  missing: boolean;
+}
+export interface TransportView {
+  index: number | null;
+  item_id: string | null;
+  playing: boolean;
+  loading: boolean;
+  position_ms: number;
+  duration_ms: number;
+  pause_remaining_ms: number | null;
+  waiting: boolean;
+  master: number;
+  output: { device: string | null; error: string | null };
+  error: string | null;
+}

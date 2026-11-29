@@ -9,6 +9,8 @@ use luma_engine::runtime::{self, EngineHandle};
 #[cfg(test)]
 use luma_engine::runtime::Snapshot;
 use crate::library::Library;
+use crate::media::{self, PendingLoad, PlaylistEntry, Transport, TransportView};
+use luma_model::{MediaKind, PlaylistItem};
 use luma_engine::{Command, Engine};
 use luma_model::{factory_effects, Attr, Effect, Fixture, Group, MemBehavior, MemValue, Memory, PanTilt, Patch, Position, Profile};
 use luma_store::{new_id, ShowStore};
@@ -126,6 +128,9 @@ pub struct App {
     recovery_pending: bool,
     library: Library,
     /// shortcut: un état = le patch entier (quelques Ko) plutôt qu'un EditOp par modification ; suffisant pour quelques centaines de projecteurs.
+    transport: Transport,
+    /// Durées mesurées à la lecture (id de ligne → ms), sans marquer le show comme modifié.
+    durations: std::collections::HashMap<String, u64>,
     undo: Vec<Patch>,
     redo: Vec<Patch>,
 }
@@ -144,6 +149,8 @@ impl App {
         let library = Library::open(settings_path.as_deref().and_then(Path::parent).map(|d| d.join("library")));
         Ok(Self {
             library,
+            transport: Transport::new(),
+            durations: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             store,
@@ -320,7 +327,180 @@ impl App {
         }
     }
 
-    fn reload_engine(&self) -> Result<(), String> {
+    // ---------- Playlist et transport (lot 10) ----------
+
+    pub fn playlist(&self) -> Result<Vec<PlaylistEntry>, String> {
+        let show = self.store.path();
+        Ok(self
+            .store
+            .load_playlist()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|mut item| {
+                if item.duration_ms.is_none() {
+                    item.duration_ms = self.durations.get(&item.id).copied(); // durée mesurée à la lecture
+                }
+                let missing = item.kind == MediaKind::Audio && media::resolve(&item, show).is_none();
+                PlaylistEntry { item, missing }
+            })
+            .collect())
+    }
+
+    fn items(&self) -> Result<Vec<PlaylistItem>, String> {
+        self.store.load_playlist().map_err(|e| e.to_string())
+    }
+
+    fn commit_playlist(&mut self, items: Vec<PlaylistItem>) -> Result<Vec<PlaylistEntry>, String> {
+        self.store.save_playlist(&items).map_err(|e| e.to_string())?;
+        self.autosave_logged();
+        self.playlist()
+    }
+
+    /// Ajoute des fichiers audio en fin de playlist. Les fichiers d'un autre type sont refusés, sans rien ajouter.
+    pub fn playlist_add(&mut self, paths: &[PathBuf]) -> Result<Vec<PlaylistEntry>, String> {
+        let mut items = self.items()?;
+        let show = self.store.path().map(Path::to_path_buf);
+        for p in paths {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if !media::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+                return Err(format!("{} : format non pris en charge (MP3, WAV, FLAC, OGG, M4A/AAC)", p.display()));
+            }
+            items.push(PlaylistItem {
+                id: new_id("media"),
+                kind: MediaKind::Audio,
+                title: p.file_stem().map(|s| s.to_string_lossy().chars().take(80).collect()).unwrap_or_default(),
+                path_rel: media::rel_path(p, show.as_deref()),
+                path_abs: Some(p.display().to_string()),
+                duration_ms: None,
+                volume: 100,
+                looped: false,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+            });
+        }
+        self.commit_playlist(items)
+    }
+
+    /// Pause à durée fixe, ou indéfinie (`None`) : la suite attend « Lecture ».
+    pub fn playlist_add_pause(&mut self, duration_ms: Option<u64>) -> Result<Vec<PlaylistEntry>, String> {
+        let mut items = self.items()?;
+        let title = match duration_ms {
+            Some(ms) => format!("Pause {} s", ms / 1000),
+            None => "Pause (attend Continuer)".into(),
+        };
+        items.push(PlaylistItem { id: new_id("pause"), kind: MediaKind::Pause, title, path_rel: None, path_abs: None, duration_ms, volume: 100, looped: false, fade_in_ms: 0, fade_out_ms: 0 });
+        self.commit_playlist(items)
+    }
+
+    /// Titre, volume, boucle, fondus, durée de pause. Le fichier se change par « Localiser ».
+    pub fn playlist_update(&mut self, item: PlaylistItem) -> Result<Vec<PlaylistEntry>, String> {
+        let mut items = self.items()?;
+        let slot = items.iter_mut().find(|i| i.id == item.id).ok_or("ligne de playlist introuvable")?;
+        let title = item.title.trim();
+        *slot = PlaylistItem {
+            title: if title.is_empty() { slot.title.clone() } else { title.chars().take(80).collect() },
+            kind: slot.kind,
+            path_rel: slot.path_rel.clone(),
+            path_abs: slot.path_abs.clone(),
+            duration_ms: if slot.kind == MediaKind::Pause { item.duration_ms } else { slot.duration_ms },
+            ..item
+        };
+        slot.check()?;
+        if self.transport.view().item_id.as_deref() == Some(slot.id.as_str()) && slot.kind == MediaKind::Audio {
+            self.transport.player.deck().set_volume(slot.volume as f32 / 100.0); // le volume suit en direct
+        }
+        self.commit_playlist(items)
+    }
+
+    pub fn playlist_delete(&mut self, id: &str) -> Result<Vec<PlaylistEntry>, String> {
+        let mut items = self.items()?;
+        let n = items.len();
+        items.retain(|i| i.id != id);
+        if items.len() == n {
+            return Err("ligne de playlist introuvable".into());
+        }
+        if self.transport.view().item_id.as_deref() == Some(id) {
+            self.transport.stop();
+        }
+        self.commit_playlist(items)
+    }
+
+    /// Déplace une ligne à la position `to` (0 = en tête).
+    pub fn playlist_move(&mut self, id: &str, to: usize) -> Result<Vec<PlaylistEntry>, String> {
+        let mut items = self.items()?;
+        let from = items.iter().position(|i| i.id == id).ok_or("ligne de playlist introuvable")?;
+        let it = items.remove(from);
+        items.insert(to.min(items.len()), it);
+        self.transport.stop(); // les numéros de ligne changent : on repart d'un état clair
+        self.commit_playlist(items)
+    }
+
+    /// Nouveau fichier pour un média introuvable (déplacé ou renommé).
+    pub fn playlist_locate(&mut self, id: &str, path: &Path) -> Result<Vec<PlaylistEntry>, String> {
+        if !path.is_file() {
+            return Err(format!("{} : fichier introuvable", path.display()));
+        }
+        let mut items = self.items()?;
+        let show = self.store.path().map(Path::to_path_buf);
+        let it = items.iter_mut().find(|i| i.id == id).ok_or("ligne de playlist introuvable")?;
+        it.path_abs = Some(path.display().to_string());
+        it.path_rel = media::rel_path(path, show.as_deref());
+        self.commit_playlist(items)
+    }
+
+    pub fn transport(&self) -> TransportView {
+        self.transport.view()
+    }
+
+    /// Va à la ligne `index` (lecture immédiate). Renvoie le décodage à faire hors verrou.
+    pub fn transport_go(&mut self, index: usize) -> Result<Option<PendingLoad>, String> {
+        let items = self.items()?;
+        let show = self.store.path().map(Path::to_path_buf);
+        self.transport.go_to(&items, index, show.as_deref())
+    }
+
+    pub fn transport_step(&mut self, delta: i64) -> Result<Option<PendingLoad>, String> {
+        let i = self.transport.index().map_or(0, |i| (i as i64 + delta).max(0) as usize);
+        self.transport_go(i)
+    }
+
+    pub fn transport_toggle(&mut self) -> Result<Option<PendingLoad>, String> {
+        let items = self.items()?;
+        let show = self.store.path().map(Path::to_path_buf);
+        self.transport.toggle(&items, show.as_deref())
+    }
+
+    pub fn transport_tick(&mut self) -> Result<Option<PendingLoad>, String> {
+        let items = self.items()?;
+        let show = self.store.path().map(Path::to_path_buf);
+        self.transport.tick(&items, show.as_deref())
+    }
+
+    pub fn transport_loaded(&mut self, p: &PendingLoad, track: Result<luma_audio::Track, String>) {
+        if let Some(ms) = self.transport.loaded(p, track) {
+            self.durations.insert(p.item_id.clone(), ms);
+        }
+    }
+
+    pub fn transport_stop(&mut self) {
+        self.transport.stop();
+    }
+
+    pub fn transport_seek(&mut self, ms: u64) {
+        self.transport.player.deck().seek_ms(ms);
+    }
+
+    pub fn transport_master(&mut self, value: u8) {
+        self.transport.player.deck().set_master(value.min(100) as f32 / 100.0);
+    }
+
+    pub fn transport_error(&mut self, e: String) {
+        self.transport.set_error(e);
+    }
+
+    fn reload_engine(&mut self) -> Result<(), String> {
+        self.transport.stop(); // un autre show : sa propre playlist
+        self.durations.clear();
         let cmds = show_commands(&self.store)?;
         self.engine.send(Command::Clear).map_err(|e| e.0)?;
         for cmd in cmds {
@@ -573,6 +753,16 @@ impl App {
         };
         if let Some(stem) = target.file_stem() {
             self.store.set_name(&stem.to_string_lossy()).map_err(|e| e.to_string())?;
+        }
+        // Chemins relatifs recalculés pour le nouvel emplacement du show (médias rangés à côté).
+        let mut list = self.store.load_playlist().map_err(|e| e.to_string())?;
+        if !list.is_empty() {
+            for it in list.iter_mut() {
+                if let Some(abs) = it.path_abs.as_ref().map(PathBuf::from) {
+                    it.path_rel = media::rel_path(&abs, Some(&target));
+                }
+            }
+            self.store.save_playlist(&list).map_err(|e| e.to_string())?;
         }
         self.store.save_as(&target).map_err(|e| e.to_string())?;
         self.recovery_discard(); // le fichier enregistré fait foi
@@ -1414,6 +1604,100 @@ mod tests {
         app.command(Command::PageSet { page: 3 }).unwrap();
         wait_frame(&app);
         assert_eq!(app.snapshot().surface.columns[1].pads[4].color, pink, "la surface affiche la couleur choisie");
+    }
+
+    // ---------- Lot 10 : playlist et transport ----------
+
+    /// WAV mono 16 bits de `ms` millisecondes à 8 kHz.
+    fn wav(path: &Path, ms: u32) {
+        let n = 8 * ms;
+        let data = n * 2;
+        let mut b: Vec<u8> = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes()); // taille du bloc fmt
+        b.extend_from_slice(&[1, 0, 1, 0]); // PCM, mono
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&16000u32.to_le_bytes());
+        b.extend_from_slice(&[2, 0, 16, 0]); // 2 octets par image, 16 bits
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        b.extend((0..n).flat_map(|i| (((i % 40) as i16 - 20) * 500).to_le_bytes()));
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn playlist_files_pauses_relative_paths_and_locate() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("medias")).unwrap();
+        let song = dir.path().join("medias").join("Ouverture.wav");
+        wav(&song, 300);
+        let mut app = App::start(None).unwrap();
+        assert!(app.playlist_add(&[dir.path().join("notes.txt")]).unwrap_err().contains("format"));
+        let l = app.playlist_add(std::slice::from_ref(&song)).unwrap();
+        assert_eq!((l[0].item.title.as_str(), l[0].item.path_rel.as_deref(), l[0].missing), ("Ouverture", None, false), "show pas encore enregistré : chemin absolu seul");
+        app.playlist_add_pause(None).unwrap();
+        let l = app.playlist_add_pause(Some(5000)).unwrap();
+        assert_eq!(l.iter().map(|e| e.item.kind).collect::<Vec<_>>(), [MediaKind::Audio, MediaKind::Pause, MediaKind::Pause]);
+        let l = app.playlist_move(&l[2].item.id, 0).unwrap();
+        assert_eq!(l[0].item.title, "Pause 5 s");
+
+        // Enregistrer à côté des médias : le chemin relatif est calculé.
+        let file = dir.path().join("concert.lumashow");
+        app.save_show(Some(&file)).unwrap();
+        let l = app.playlist().unwrap();
+        assert_eq!(l[1].item.path_rel.as_deref(), Some("medias/Ouverture.wav"));
+
+        // Le dossier entier est déplacé : le média est retrouvé par son chemin relatif.
+        let moved = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(moved.path().join("medias")).unwrap();
+        std::fs::copy(&file, moved.path().join("concert.lumashow")).unwrap();
+        std::fs::rename(&song, moved.path().join("medias").join("Ouverture.wav")).unwrap();
+        app.open_show(&moved.path().join("concert.lumashow")).unwrap();
+        assert!(!app.playlist().unwrap()[1].missing, "retrouvé grâce au chemin relatif");
+
+        // Fichier renommé : signalé, puis localisé.
+        let renamed = moved.path().join("medias").join("Ouverture v2.wav");
+        std::fs::rename(moved.path().join("medias").join("Ouverture.wav"), &renamed).unwrap();
+        let l = app.playlist().unwrap();
+        assert!(l[1].missing);
+        assert!(app.transport_go(1).unwrap_err().contains("Localiser"));
+        let l = app.playlist_locate(&l[1].item.id, &renamed).unwrap();
+        assert!(!l[1].missing && l[1].item.path_rel.as_deref() == Some("medias/Ouverture v2.wav"));
+
+        // Réglages par ligne.
+        let mut it = l[1].item.clone();
+        it.volume = 70;
+        it.fade_out_ms = 1000;
+        it.path_abs = Some("ignoré".into());
+        let l = app.playlist_update(it).unwrap();
+        assert_eq!((l[1].item.volume, l[1].item.fade_out_ms), (70, 1000));
+        assert_ne!(l[1].item.path_abs.as_deref(), Some("ignoré"), "le fichier ne change que par « Localiser »");
+        let l = app.playlist_delete(&l[0].item.id).unwrap();
+        assert_eq!(l.len(), 2);
+    }
+
+    #[test]
+    fn transport_decodes_off_lock_plays_and_measures_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().join("bip.wav");
+        wav(&song, 400);
+        let mut app = App::start(None).unwrap();
+        app.playlist_add(std::slice::from_ref(&song)).unwrap();
+        app.save_show(Some(&dir.path().join("s.lumashow"))).unwrap();
+        let p = app.transport_go(0).unwrap().expect("un morceau à décoder");
+        assert!(app.transport().loading);
+        app.transport_loaded(&p, luma_audio::Track::open(&p.path));
+        let t = app.transport();
+        assert!(t.playing && !t.loading, "{t:?}");
+        assert_eq!(t.duration_ms, 400);
+        assert_eq!(app.playlist().unwrap()[0].item.duration_ms, Some(400), "durée affichée après lecture");
+        assert!(!app.info().dirty, "mesurer la durée ne modifie pas le show");
+        app.transport_master(50);
+        assert_eq!(app.transport().master, 50);
+        app.transport_stop();
+        assert_eq!(app.transport().index, None);
     }
 
     // ---------- Lot 8 : effets et lyres ----------

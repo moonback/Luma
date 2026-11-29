@@ -2,14 +2,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod library;
+mod media;
 mod show;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
-use luma_model::{Effect, Fixture, MemBehavior, Memory, Position, Profile};
+use luma_model::{Effect, Fixture, MemBehavior, Memory, PlaylistItem, Position, Profile};
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
+use media::{PendingLoad, PlaylistEntry, TransportView};
 use show::{AddFixtures, App, EffectsState, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo, WizardRow};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
-use tauri::{Manager, State, WindowEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 struct AppState {
@@ -348,6 +350,104 @@ fn memory_move(state: State<AppState>, from: (u8, u8, u8), to: (u8, u8, u8)) -> 
     lock(&state)?.move_memory(from, to)
 }
 
+// ---------- Playlist et transport ----------
+
+/// Décode le morceau hors du verrou de l'application, puis le confie au transport.
+fn spawn_load(handle: AppHandle, p: Option<PendingLoad>) {
+    let Some(p) = p else { return };
+    let _ = std::thread::Builder::new().name("luma-audio-load".into()).spawn(move || {
+        let track = luma_audio::Track::open(&p.path);
+        if let Err(e) = &track {
+            eprintln!("[luma] lecture impossible : {e}");
+        }
+        if let Ok(mut a) = handle.state::<AppState>().app.lock() {
+            a.transport_loaded(&p, track);
+        }
+    });
+}
+
+#[tauri::command]
+fn playlist_get(state: State<AppState>) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist()
+}
+
+#[tauri::command]
+fn playlist_add(state: State<AppState>, paths: Vec<PathBuf>) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_add(&paths)
+}
+
+#[tauri::command]
+fn playlist_add_pause(state: State<AppState>, duration_ms: Option<u64>) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_add_pause(duration_ms)
+}
+
+#[tauri::command]
+fn playlist_update(state: State<AppState>, item: PlaylistItem) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_update(item)
+}
+
+#[tauri::command]
+fn playlist_delete(state: State<AppState>, id: String) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_delete(&id)
+}
+
+#[tauri::command]
+fn playlist_move(state: State<AppState>, id: String, to: usize) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_move(&id, to)
+}
+
+#[tauri::command]
+fn playlist_locate(state: State<AppState>, id: String, path: PathBuf) -> Res<Vec<PlaylistEntry>> {
+    lock(&state)?.playlist_locate(&id, &path)
+}
+
+#[tauri::command]
+fn transport_get(state: State<AppState>) -> Res<TransportView> {
+    Ok(lock(&state)?.transport())
+}
+
+#[tauri::command]
+fn transport_go(app: AppHandle, state: State<AppState>, index: usize) -> Res<TransportView> {
+    let p = lock(&state)?.transport_go(index)?;
+    spawn_load(app, p);
+    Ok(lock(&state)?.transport())
+}
+
+#[tauri::command]
+fn transport_step(app: AppHandle, state: State<AppState>, delta: i64) -> Res<TransportView> {
+    let p = lock(&state)?.transport_step(delta)?;
+    spawn_load(app, p);
+    Ok(lock(&state)?.transport())
+}
+
+#[tauri::command]
+fn transport_toggle(app: AppHandle, state: State<AppState>) -> Res<TransportView> {
+    let p = lock(&state)?.transport_toggle()?;
+    spawn_load(app, p);
+    Ok(lock(&state)?.transport())
+}
+
+#[tauri::command]
+fn transport_stop(state: State<AppState>) -> Res<TransportView> {
+    let mut a = lock(&state)?;
+    a.transport_stop();
+    Ok(a.transport())
+}
+
+#[tauri::command]
+fn transport_seek(state: State<AppState>, ms: u64) -> Res<TransportView> {
+    let mut a = lock(&state)?;
+    a.transport_seek(ms);
+    Ok(a.transport())
+}
+
+#[tauri::command]
+fn transport_master(state: State<AppState>, value: u8) -> Res<TransportView> {
+    let mut a = lock(&state)?;
+    a.transport_master(value);
+    Ok(a.transport())
+}
+
 fn main() {
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
@@ -440,9 +540,36 @@ fn main() {
             memory_update,
             memory_delete,
             memory_color,
-            memory_move
+            memory_move,
+            playlist_get,
+            playlist_add,
+            playlist_add_pause,
+            playlist_update,
+            playlist_delete,
+            playlist_move,
+            playlist_locate,
+            transport_get,
+            transport_go,
+            transport_step,
+            transport_toggle,
+            transport_stop,
+            transport_seek,
+            transport_master
         ])
         .setup(|app| {
+            // Enchaînement de la playlist : fin de morceau ou de pause → ligne suivante (20 fois par seconde).
+            let h = app.handle().clone();
+            std::thread::Builder::new().name("luma-playlist".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let next = match h.state::<AppState>().app.lock() {
+                    Ok(mut a) => a.transport_tick().unwrap_or_else(|e| {
+                        a.transport_error(e);
+                        None
+                    }),
+                    Err(_) => None,
+                };
+                spawn_load(h.clone(), next);
+            })?;
             // Sauvegarde automatique toutes les 30 s (en plus de celle qui suit chaque modification).
             let handle = app.handle().clone();
             std::thread::Builder::new().name("luma-autosave".into()).spawn(move || loop {

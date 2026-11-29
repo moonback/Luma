@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+luma-audio = { version = "0.1.0", path = "../luma-audio" }
 luma-dmx = { version = "0.1.0", path = "../luma-dmx" }
 luma-engine = { version = "0.1.0", path = "../luma-engine" }
 luma-midi = { version = "0.1.0", path = "../luma-midi" }

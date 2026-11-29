@@ -6,8 +6,8 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 
 | | faites | partielles | à faire |
 | --- | --- | --- | --- |
-| Fonctionnalités **indispensables** (79) | 24 | 28 | 27 |
-| Toutes fonctionnalités (174 hors périmètre exclu) | 32 | 38 | 104 |
+| Fonctionnalités **indispensables** (79) | 26 | 30 | 23 |
+| Toutes fonctionnalités (174 hors périmètre exclu) | 36 | 41 | 97 |
 
 **Règles qui valent pour chaque lot** :
 - Le moteur est testé avant l'interface (TDD sur les règles de fusion).
@@ -39,6 +39,7 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | 5. Mémoires | REC, mémoires partielles, interrupteur, flash, flash solo, fondus, fader et mute de colonne | 29/11/2026 |
 | 7. Bibliothèque et patch (1re partie) | « Mes projecteurs », import QLC+ `.qxf`, multi-modes, 16 bits, roue de couleurs, réglages lyre, annuler/rétablir, multi-sélection, dupliquer, groupes G/H, export/import `.lumapatch` | 29/11/2026 |
 | 7. Bibliothèque et patch (2e partie) | éditeur de profil manuel, plage utile, RGBA, tri, assistant de nouveau patch, patch de démonstration, export CSV, plan 2D multi-sélection (rectangle, Ctrl+A, flèches), alignement et répartition | 29/11/2026 |
+| 10. Player audio (1re partie) | crate `luma-audio` (symphonia + cpal), playlist dans le show, pauses fixes ou indéfinies, enchaînement automatique, volume par média et général, boucle, fondus, chemins relatifs et « Localiser », écran Playlist | 30/11/2026 |
 | 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
 
 ---
@@ -135,7 +136,16 @@ Indispensable pour un montage réel :
 - diagnostic réseau et USB avec rapport copiable ;
 - assistant réseau (IP du PC en 2.0.0.1/8). Il demande les droits administrateur, donc il sera fait avec votre accord.
 
-### Lot 10 : Player audio et vidéo (L)
+### Lot 10 : Player audio et vidéo (L) — 1re partie livrée (audio)
+
+**Livré le 30/11/2026** : crate `luma-audio` (décodage `symphonia`, sortie `cpal` WASAPI dans son propre fil, position publiée), playlist enregistrée dans le show, ajout de fichiers audio, pauses fixes ou indéfinies, enchaînement automatique, volume par média (suit en direct) et volume général, boucle, fondus d'entrée et de sortie, chemins relatifs au show puis « Localiser le fichier », écran Playlist (transport, avance dans le morceau, Espace). Lecture réelle vérifiée sur la sortie Realtek de la machine de développement.
+
+**Reste à faire** :
+- vidéo plein écran sur le 2e écran et déformation 4 coins (vérification V2 d'abord) ;
+- mode lumière par média et lumière entre deux médias : attendent la timeline (lot 11) et l'IA (lot 12) ;
+- la position audio comme horloge maître du moteur : branchée au lot 11, avec la timeline qui en a besoin ;
+- « lancer avec le son précédent », glisser-déposer, cartouches, départ programmé ;
+- décodage en flux pour les très longs médias (aujourd'hui décodés entièrement en mémoire).
 
 - **Lecture audio** :
   - décodage `symphonia` (MP3, WAV, FLAC, AAC, OGG) ;

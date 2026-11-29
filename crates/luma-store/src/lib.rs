@@ -5,7 +5,7 @@
 //! shortcut: copie de travail en mémoire, pas encore d'autosave dans %LOCALAPPDATA%\Luma\recovery
 //! (architecture.md § 6.3) ; à ajouter avant tout usage en spectacle.
 
-use luma_model::{Effect, Fixture, Group, Memory, Patch, Position, Profile};
+use luma_model::{Effect, Fixture, Group, MediaKind, Memory, Patch, PlaylistItem, Position, Profile};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -394,6 +394,62 @@ impl ShowStore {
         Ok(())
     }
 
+    pub fn load_playlist(&self) -> Result<Vec<PlaylistItem>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms
+             FROM playlist_items ORDER BY sort_order",
+        )?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    PlaylistItem {
+                        id: String::new(),
+                        kind: MediaKind::Pause,
+                        title: r.get(2)?,
+                        path_rel: r.get(3)?,
+                        path_abs: r.get(4)?,
+                        duration_ms: r.get::<_, Option<i64>>(5)?.map(|d| d.max(0) as u64),
+                        volume: r.get(6)?,
+                        looped: r.get(7)?,
+                        fade_in_ms: r.get(8)?,
+                        fade_out_ms: r.get(9)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, kind, item) in rows {
+            // Vidéo, image et web (lots suivants) ne sont pas encore lus : ignorés plutôt que mal joués.
+            let Ok(kind) = serde_json::from_value::<MediaKind>(serde_json::Value::String(kind)) else { continue };
+            out.push(PlaylistItem { id, kind, ..item });
+        }
+        Ok(out)
+    }
+
+    /// Remplace la playlist (transaction unique) ; l'ordre de la liste fait foi.
+    pub fn save_playlist(&mut self, items: &[PlaylistItem]) -> Result<()> {
+        for i in items {
+            i.check().map_err(StoreError::Invalid)?;
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM playlist_items WHERE kind IN ('audio', 'pause')", [])?;
+        // Les éventuelles lignes d'autres types gardent leur ordre, après la playlist.
+        tx.execute("UPDATE playlist_items SET sort_order = sort_order + 1000000", [])?;
+        for (n, i) in items.iter().enumerate() {
+            let kind = serde_json::to_value(i.kind)?.as_str().unwrap_or("pause").to_string();
+            tx.execute(
+                "INSERT INTO playlist_items(id, sort_order, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![i.id, n as i64, kind, i.title, i.path_rel, i.path_abs, i.duration_ms.map(|d| d as i64), i.volume, i.looped, i.fade_in_ms, i.fade_out_ms],
+            )?;
+        }
+        tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
     pub fn load_positions(&self) -> Result<Vec<Position>> {
         let mut st = self.conn.prepare("SELECT id, name, values_json FROM positions ORDER BY created_at, id")?;
         let rows = st
@@ -608,6 +664,33 @@ mod tests {
         bad.push(dup);
         assert!(s.save_effects(&bad, &slots2).is_err());
         assert_eq!(s.load_effects().unwrap().0.len(), 9);
+    }
+
+    #[test]
+    fn playlist_roundtrip_keeps_order_and_refuses_bad_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("p.lumashow");
+        let mut s = ShowStore::new("P").unwrap();
+        let song = PlaylistItem {
+            id: "a".into(),
+            kind: MediaKind::Audio,
+            title: "Ouverture".into(),
+            path_rel: Some("medias/ouverture.mp3".into()),
+            path_abs: Some("C:/Shows/medias/ouverture.mp3".into()),
+            duration_ms: Some(183_000),
+            volume: 80,
+            looped: false,
+            fade_in_ms: 0,
+            fade_out_ms: 3000,
+        };
+        let pause = PlaylistItem { id: "b".into(), kind: MediaKind::Pause, title: "Entracte".into(), path_rel: None, path_abs: None, duration_ms: None, volume: 100, ..song.clone() };
+        let list = vec![pause.clone(), song.clone()];
+        s.save_playlist(&list).unwrap();
+        s.save_as(&file).unwrap();
+        assert_eq!(ShowStore::open(&file).unwrap().load_playlist().unwrap(), list);
+        let bad = PlaylistItem { path_rel: None, path_abs: None, ..song };
+        assert!(s.save_playlist(&[bad]).is_err());
+        assert_eq!(s.load_playlist().unwrap(), list, "rien n'a changé");
     }
 
     #[test]

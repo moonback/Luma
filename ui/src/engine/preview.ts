@@ -3,7 +3,9 @@
 // Ce n'est PAS le moteur : il reproduit grossièrement la couche « pads/faders » pour l'affichage.
 // La vérité (fusion, DMX, enregistrement) est le moteur Rust, testé par cargo test.
 import type { EngineLink } from "./link";
-import type { AddFixtures, ArtNetConfig, Command, Effect, EffectLayer, EffectsState, Fixture, FixtureSettings, Group, OutputState, Patch, PatchView, Position, Profile, Snapshot } from "./types";
+import type { AddFixtures, ArtNetConfig, Command, Effect, EffectLayer, EffectsState, Fixture, FixtureSettings, Group, OutputState, Patch, PatchView, PlaylistEntry, Position, Profile, Snapshot, TransportView } from "./types";
+
+const IDLE: TransportView = { index: null, item_id: null, playing: false, loading: false, position_ms: 0, duration_ms: 0, pause_remaining_ms: null, waiting: false, master: 100, output: { device: null, error: null }, error: null };
 
 const PALETTE = ["#ffffff", "#ff0000", "#ff6000", "#ffc800", "#00ff00", "#0040ff", "#a000ff", "#ff008c"];
 const NOT_HERE = "Disponible seulement dans l'application de bureau (aperçu navigateur).";
@@ -45,7 +47,7 @@ export function browserPreviewLink(): EngineLink {
   const st = new Map<string, { level: number; muted: boolean; color: string; seq: number }>();
   let seq = 0, page = 1, master = 100, blackout = false, ticks = 0, n = 0;
   let fx: EffectsState = { effects: structuredClone(FACTORY), slots: FACTORY.map((e) => e.id) };
-  let fxOn: number[] = [], speed = 50, stack = false, positions: Position[] = [];
+  let fxOn: number[] = [], speed = 50, stack = false, positions: Position[] = [], playlist: PlaylistEntry[] = [];
   const pos = new Map<string, { pan: number; tilt: number }>();
   const g = (id: string) => st.get(id) ?? (st.set(id, { level: 0, muted: false, color: "#ffffff", seq: 0 }), st.get(id)!);
   const colGroup = (col: number): Group | undefined => (page === 1 ? [...patch.groups].sort((a, b) => a.sort_order - b.sort_order).slice(0, 6)[col - 1] : undefined);
@@ -248,5 +250,24 @@ export function browserPreviewLink(): EngineLink {
       return structuredClone(positions);
     },
     async positionDelete(id) { positions = positions.filter((p) => p.id !== id); return structuredClone(positions); },
+    // Playlist : pas d'accès aux fichiers dans le navigateur ; seules les pauses s'ajoutent, rien ne se joue.
+    pickAudioFiles: async () => [],
+    playlist: async () => structuredClone(playlist),
+    playlistAdd: async () => { throw new Error(NOT_HERE); },
+    async playlistAddPause(durationMs) {
+      playlist.push({ id: `pause-${++n}`, kind: "pause", title: durationMs === null ? "Pause (attend Continuer)" : `Pause ${durationMs / 1000} s`, path_rel: null, path_abs: null, duration_ms: durationMs, volume: 100, loop: false, fade_in_ms: 0, fade_out_ms: 0, missing: false });
+      return structuredClone(playlist);
+    },
+    async playlistUpdate(item) { playlist = playlist.map((p) => (p.id === item.id ? { ...p, ...item, missing: p.missing } : p)); return structuredClone(playlist); },
+    async playlistDelete(id) { playlist = playlist.filter((p) => p.id !== id); return structuredClone(playlist); },
+    async playlistMove(id, to) { const i = playlist.findIndex((p) => p.id === id); const [it] = playlist.splice(i, 1); playlist.splice(to, 0, it); return structuredClone(playlist); },
+    playlistLocate: async () => { throw new Error(NOT_HERE); },
+    transport: async () => IDLE,
+    transportGo: async () => { throw new Error(NOT_HERE); },
+    transportStep: async () => { throw new Error(NOT_HERE); },
+    transportToggle: async () => { throw new Error(NOT_HERE); },
+    transportStop: async () => IDLE,
+    transportSeek: async () => IDLE,
+    transportMaster: async () => IDLE,
   };
 }

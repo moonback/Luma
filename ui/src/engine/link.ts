@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot, WizardRow } from "./types";
+import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, PlaylistEntry, PlaylistItem, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot, TransportView, WizardRow } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -64,6 +64,22 @@ export interface EngineLink {
   positions(): Promise<Position[]>;
   positionRecord(name: string, fixtures: string[]): Promise<Position[]>;
   positionDelete(id: string): Promise<Position[]>;
+  // Lot 10 : playlist et transport
+  pickAudioFiles(multiple: boolean): Promise<string[]>;
+  playlist(): Promise<PlaylistEntry[]>;
+  playlistAdd(paths: string[]): Promise<PlaylistEntry[]>;
+  playlistAddPause(durationMs: number | null): Promise<PlaylistEntry[]>;
+  playlistUpdate(item: PlaylistItem): Promise<PlaylistEntry[]>;
+  playlistDelete(id: string): Promise<PlaylistEntry[]>;
+  playlistMove(id: string, to: number): Promise<PlaylistEntry[]>;
+  playlistLocate(id: string, path: string): Promise<PlaylistEntry[]>;
+  transport(): Promise<TransportView>;
+  transportGo(index: number): Promise<TransportView>;
+  transportStep(delta: number): Promise<TransportView>;
+  transportToggle(): Promise<TransportView>;
+  transportStop(): Promise<TransportView>;
+  transportSeek(ms: number): Promise<TransportView>;
+  transportMaster(value: number): Promise<TransportView>;
 }
 
 const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
@@ -71,6 +87,7 @@ const FILE_FILTERS = {
   qxf: [{ name: "Projecteur QLC+", extensions: ["qxf"] }],
   lumapatch: [{ name: "Patch Luma", extensions: ["lumapatch"] }],
   csv: [{ name: "Tableau CSV", extensions: ["csv"] }],
+  audio: [{ name: "Audio", extensions: ["mp3", "wav", "flac", "ogg", "m4a", "aac", "aif"] }],
 };
 
 async function tauriLink(): Promise<EngineLink> {
@@ -150,6 +167,24 @@ async function tauriLink(): Promise<EngineLink> {
     positions: () => invoke("positions_list"),
     positionRecord: (name, fixtures) => invoke("position_record", { name, fixtures }),
     positionDelete: (id) => invoke("position_delete", { id }),
+    pickAudioFiles: async (multiple) => {
+      const r = await dialog.open({ multiple, directory: false, filters: FILE_FILTERS.audio });
+      return r === null ? [] : Array.isArray(r) ? r : [r];
+    },
+    playlist: () => invoke("playlist_get"),
+    playlistAdd: (paths) => invoke("playlist_add", { paths }),
+    playlistAddPause: (durationMs) => invoke("playlist_add_pause", { durationMs }),
+    playlistUpdate: (item) => invoke("playlist_update", { item }),
+    playlistDelete: (id) => invoke("playlist_delete", { id }),
+    playlistMove: (id, to) => invoke("playlist_move", { id, to }),
+    playlistLocate: (id, path) => invoke("playlist_locate", { id, path }),
+    transport: () => invoke("transport_get"),
+    transportGo: (index) => invoke("transport_go", { index }),
+    transportStep: (delta) => invoke("transport_step", { delta }),
+    transportToggle: () => invoke("transport_toggle"),
+    transportStop: () => invoke("transport_stop"),
+    transportSeek: (ms) => invoke("transport_seek", { ms }),
+    transportMaster: (value) => invoke("transport_master", { value }),
   };
 }
 

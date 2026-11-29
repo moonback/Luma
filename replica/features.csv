@@ -96,17 +96,17 @@ Colonne POS (positions enregistrées sur pads),movers,should,yes,no,
 Symétrie SYM (miroir pan),movers,should,yes,yes,"la seconde moitié des lyres visées reçoit le pan en miroir ; testé moteur"
 Effets rapides lyres avec déphasage,movers,could,yes,no,
 Pilotage des lyres à la manette (Xbox / PS),movers,could,yes,no,
-Playlist : ajout audio / vidéo / image,player,must,yes,no,
-Formats audio MP3 / WAV / FLAC / AAC / OGG,player,must,yes,no,
+Playlist : ajout audio / vidéo / image,player,must,yes,partial,"audio (plusieurs fichiers à la fois) et pauses ; pas de vidéo ni d'image"
+Formats audio MP3 / WAV / FLAC / AAC / OGG,player,must,yes,yes,"symphonia 0.6 ; WAV testé, lecture réelle sur WASAPI (Realtek) vérifiée ; MP3/FLAC/AAC/OGG par les codecs symphonia, non essayés sur fichiers réels"
 Formats vidéo MP4 / MOV / AVI / MKV,player,should,yes,no,
-Pause à durée fixe ou indéfinie,player,should,yes,no,
+Pause à durée fixe ou indéfinie,player,should,yes,yes,"durée fixe (enchaîne seule) ou indéfinie (attend « Continuer ») ; testé app"
 Entrée page web dans la playlist,player,could,yes,no,
-Réordonner par glisser-déposer / PageUp/PageDown / Espace,player,must,yes,no,
-Volume par média + master,player,must,yes,no,
-Boucle / fondu d'entrée-sortie / lancer avec le son précédent,player,should,yes,no,
+Réordonner par glisser-déposer / PageUp/PageDown / Espace,player,must,yes,partial,"monter / descendre par ligne, Espace = lecture/pause ; pas de glisser-déposer, PageUp/PageDown gardés pour les pages de la console"
+Volume par média + master,player,must,yes,yes,"volume par ligne (suit en direct) + volume général"
+Boucle / fondu d'entrée-sortie / lancer avec le son précédent,player,should,yes,partial,"boucle, fondus d'entrée et de sortie ; pas « lancer avec le son précédent »"
 Mode lumière par média (Manuel / IA / Séquence) appliqué au changement,player,must,yes,no,
 Lumière entre deux médias (Clear / Enchaîné),player,could,yes,no,
-Fichier déplacé : localiser le fichier,player,should,yes,no,
+Fichier déplacé : localiser le fichier,player,should,yes,yes,"chemin relatif au show (dossier déplacé avec ses médias) puis absolu ; « Localiser » si introuvable ; testé app"
 Sortie vidéo plein écran sur 2e écran,player,should,yes,no,
 Paramétrage sortie vidéo (position / taille / warp 4 coins / luminosité),player,could,yes,no,
 Synchro lumière/vidéo (décalage ms),player,could,yes,no,
@@ -168,7 +168,7 @@ Import de scène GLB / GLTF,stage-3d,could,yes,no,
 Écrans vidéo dans le décor (média en cours),stage-3d,could,yes,no,
 Ambiance salle et qualité de rendu,stage-3d,could,yes,no,
 Machine à fumée avec jet visible,stage-3d,could,yes,no,
-Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"patch, groupes, mémoires, effets, boutons E1–E8, positions ; playlist et séquences à venir"
+Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"patch, groupes, mémoires, effets, boutons E1–E8, positions, playlist ; séquences à venir"
 Chemins médias relatifs / portabilité du show,project,should,yes,no,
 Versionnage du format et migration,project,should,no,no,ajout propre au clone
 Sauvegarde auto / récupération après crash,project,should,no,yes,"copie après chaque modification + toutes les 30 s dans %LOCALAPPDATA%\Lumaecovery ; proposée au démarrage, choix explicite ; testé (plantage simulé)"

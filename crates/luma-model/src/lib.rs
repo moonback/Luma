@@ -469,6 +469,50 @@ pub fn factory_effects() -> Vec<Effect> {
     ]
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Audio,
+    /// Pause entre deux médias : durée fixe, ou indéfinie (attend « Lecture »).
+    Pause,
+}
+
+/// Une ligne de la playlist (table `playlist_items`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct PlaylistItem {
+    pub id: String,
+    pub kind: MediaKind,
+    pub title: String,
+    /// Chemin relatif au fichier de show (« / » comme séparateur), essayé en premier.
+    pub path_rel: Option<String>,
+    /// Chemin absolu de secours.
+    pub path_abs: Option<String>,
+    /// Audio : durée mesurée au chargement ; pause : durée fixe, ou `None` = indéfinie.
+    pub duration_ms: Option<u64>,
+    /// 0..=100
+    pub volume: u8,
+    #[serde(rename = "loop")]
+    pub looped: bool,
+    pub fade_in_ms: u32,
+    pub fade_out_ms: u32,
+}
+
+impl PlaylistItem {
+    pub fn check(&self) -> Result<(), String> {
+        if self.volume > 100 {
+            return Err(format!("« {} » : volume hors de 0 à 100", self.title));
+        }
+        if self.fade_in_ms > 60_000 || self.fade_out_ms > 60_000 {
+            return Err(format!("« {} » : fondus limités à 60 s", self.title));
+        }
+        match self.kind {
+            MediaKind::Audio if self.path_rel.is_none() && self.path_abs.is_none() => Err(format!("« {} » : fichier manquant", self.title)),
+            MediaKind::Pause if self.duration_ms.is_some_and(|d| d > 86_400_000) => Err("pause limitée à 24 h".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Une trame complète : 4 univers × 512 canaux (index 0 = univers 1, canal 1).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DmxFrame(pub Box<[[u8; 512]; 4]>);
