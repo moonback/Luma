@@ -13,7 +13,7 @@ pub struct FixtureLibrary {
 impl FixtureLibrary {
     /// Ouvre ou initialise la bibliothèque au chemin demandé.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
@@ -89,7 +89,7 @@ impl FixtureLibrary {
              FROM fixture_profiles_fts f
              JOIN fixture_profiles p ON p.id = f.id
              WHERE fixture_profiles_fts MATCH ?1
-             ORDER BY bm25(f), p.manufacturer, p.model
+             ORDER BY bm25(fixture_profiles_fts), p.manufacturer, p.model
              LIMIT ?2"
         )?;
         let rows = st.query_map(params![expression, limit.min(500) as i64], |r| r.get::<_, String>(0))?;
@@ -131,6 +131,18 @@ mod tests {
         assert_eq!(results[0].id, "generic-rgb");
         assert_eq!(library.get("generic-dimmer").unwrap().unwrap().model, "Gradateur");
         assert_eq!(library.len().unwrap(), 4);
+    }
+
+    #[test]
+    fn updating_profile_replaces_the_search_document() {
+        let mut library = FixtureLibrary::in_memory().unwrap();
+        let mut profile = builtin_profiles().into_iter().find(|p| p.id == "generic-rgb").unwrap();
+        library.upsert_profile(&profile).unwrap();
+        profile.model = "Projecteur trichromie".into();
+        library.upsert_profile(&profile).unwrap();
+        assert_eq!(library.len().unwrap(), 1);
+        assert!(library.search("trichromie", 10).unwrap().iter().any(|p| p.id == profile.id));
+        assert!(library.search("PAR RGB", 10).unwrap().is_empty());
     }
 
     #[test]
