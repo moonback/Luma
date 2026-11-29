@@ -1,4 +1,8 @@
+import { useState } from "react";
+import { Circle } from "lucide-react";
 import type { PadData } from "../components/Pad";
+import type { EngineLink } from "../engine/link";
+import type { MemBehavior } from "../engine/types";
 import { PadGrid } from "../components/Pad";
 import { Fader } from "../components/Fader";
 import { Toggle, Button } from "../components/Button";
@@ -6,25 +10,70 @@ import { Pager } from "../components/Controls";
 import type { Command, Snapshot } from "../engine/types";
 
 /** Surface de jeu (S01, partie gauche) : 8 colonnes × 8 pads couleur, faders, mute, master, noir. */
-export function Console({ snap, send }: { snap: Snapshot; send: (c: Command) => void }) {
+type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
+
+export function Console({ snap, send, link, run }: { snap: Snapshot; send: (c: Command) => void; link: EngineLink; run: Run }) {
+  const [rec, setRec] = useState(false);
   const cols = snap.surface.columns;
+  const page = snap.surface.page;
   const pads: PadData[] = [];
   for (let r = 0; r < 8; r++) {
     for (const col of cols) {
       const p = col.pads[r];
-      pads.push(col.group_id ? { color: p.color, state: p.active ? "active" : "idle" } : { color: null, state: "empty" });
+      pads.push(
+        p.empty
+          ? { color: null, state: "empty", label: rec && col.role === "memory" ? "REC" : undefined }
+          : { color: p.color, state: p.active ? "active" : "idle", momentary: p.momentary, label: p.label ?? undefined },
+      );
     }
   }
-  const empty = cols.every((c) => !c.group_id);
+  const at = (i: number) => ({ col: (i % 8) + 1, row: Math.floor(i / 8) + 1 });
+  const press = (i: number) => {
+    const { col, row } = at(i);
+    if (rec && cols[col - 1].role === "memory") {
+      setRec(false);
+      void run(link.memoryRecord(page, col, row), `Mémoire ${col}.${row} enregistrée`);
+      return;
+    }
+    send({ type: "pad_press", col, row });
+  };
+  const behavior = (b: MemBehavior, i: number) => {
+    const { col, row } = at(i);
+    void run(link.memoryUpdate(page, col, row, { behavior: b }));
+  };
+  const fade = (ms: number, i: number) => {
+    const { col, row } = at(i);
+    void run(link.memoryUpdate(page, col, row, { fadeMs: ms }), `Fondu : ${ms / 1000} s`);
+  };
+  const menu = (i: number) => {
+    const { col, row } = at(i);
+    if (cols[col - 1].role !== "memory" || cols[col - 1].pads[row - 1].empty) return null;
+    return [
+      { label: "Comportement : interrupteur", onSelect: () => behavior("toggle", i) },
+      { label: "Comportement : flash (tenir)", onSelect: () => behavior("flash", i) },
+      { label: "Comportement : flash solo", onSelect: () => behavior("flash_solo", i) },
+      { label: "", separator: true },
+      { label: "Fondu : instantané", onSelect: () => fade(0, i) },
+      { label: "Fondu : 1 s", onSelect: () => fade(1000, i) },
+      { label: "Fondu : 3 s", onSelect: () => fade(3000, i) },
+      { label: "", separator: true },
+      { label: "Effacer la mémoire", danger: true, onSelect: () => void run(link.memoryDelete(page, col, row), `Mémoire ${col}.${row} effacée`) },
+    ];
+  };
 
   return (
     <section aria-label="Surface de jeu" className="flex flex-col gap-3 rounded-md bg-surface p-3">
       <div className="flex items-center gap-2">
         <Pager page={snap.surface.page} total={20} onChange={(page) => send({ type: "page_set", page })} />
+        <Toggle pressed={rec} tone="danger" className="whitespace-nowrap" onPressedChange={setRec} title="Enregistre l'état actuel sur le prochain pad mémoire touché">
+          <Circle size={12} fill="currentColor" aria-hidden /> REC mémoire
+        </Toggle>
         <Button size="sm" variant="ghost" onClick={() => send({ type: "clear" })}>
           Remettre à zéro
         </Button>
-        <span className="ml-auto text-xs text-text-muted">Pads : couleur du groupe · faders : niveau</span>
+        <span className="ml-auto text-xs text-text-muted" aria-live="polite">
+          {rec ? "Touchez un pad mémoire pour y enregistrer l'état actuel" : "Clic droit sur une mémoire : comportement, fondu"}
+        </span>
       </div>
 
       <div className="grid gap-1 text-center" style={{ gridTemplateColumns: "repeat(8, minmax(44px, 1fr))" }}>
@@ -40,13 +89,11 @@ export function Console({ snap, send }: { snap: Snapshot; send: (c: Command) => 
           rows={8}
           cols={8}
           pads={pads}
-          onPress={(i) => send({ type: "pad_press", col: (i % 8) + 1, row: Math.floor(i / 8) + 1 })}
+          onPress={press}
+          menu={menu}
           onRelease={(i) => send({ type: "pad_release", col: (i % 8) + 1, row: Math.floor(i / 8) + 1 })}
         />
       </div>
-      {empty && (
-        <p className="text-sm text-text-muted">Page sans groupe affecté. La page 1 porte les groupes du patch.</p>
-      )}
 
       <div className="flex items-end gap-1">
         <div className="grid flex-1 gap-1" style={{ gridTemplateColumns: "repeat(8, minmax(44px, 1fr))" }}>

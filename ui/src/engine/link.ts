@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, ArtNode, Command, MidiPorts, MidiStatus, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
+import type { AddFixtures, ArtNode, Command, MemBehavior, Memory, MidiPorts, MidiStatus, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -28,6 +28,12 @@ export interface EngineLink {
   midiConnect(input: string, output: string): Promise<MidiStatus>;
   midiDisconnect(): Promise<void>;
   midiStatus(): Promise<MidiStatus | null>;
+  recoveryCheck(): Promise<RecoveryInfo | null>;
+  recoveryRestore(): Promise<ShowInfo>;
+  recoveryDiscard(): Promise<void>;
+  memoryRecord(page: number, col: number, row: number): Promise<Memory[]>;
+  memoryUpdate(page: number, col: number, row: number, change: { name?: string; behavior?: MemBehavior; fadeMs?: number }): Promise<Memory[]>;
+  memoryDelete(page: number, col: number, row: number): Promise<Memory[]>;
 }
 
 const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
@@ -74,6 +80,13 @@ async function tauriLink(): Promise<EngineLink> {
     midiConnect: (input, output) => invoke("midi_connect", { input, output }),
     midiDisconnect: () => invoke("midi_disconnect"),
     midiStatus: () => invoke("midi_status"),
+    recoveryCheck: () => invoke("recovery_check"),
+    recoveryRestore: () => invoke("recovery_restore"),
+    recoveryDiscard: () => invoke("recovery_discard"),
+    memoryRecord: (page, col, row) => invoke("memory_record", { page, col, row }),
+    memoryUpdate: (page, col, row, c) =>
+      invoke("memory_update", { page, col, row, name: c.name ?? null, behavior: c.behavior ?? null, fadeMs: c.fadeMs ?? null }),
+    memoryDelete: (page, col, row) => invoke("memory_delete", { page, col, row }),
   };
 }
 

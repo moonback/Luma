@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { labelOn } from "../lib/color";
+import { ContextMenu, type MenuEntry } from "./Overlays";
 
 export type PadState = "empty" | "idle" | "active" | "held";
 
@@ -80,7 +81,10 @@ export function PadGrid({
   onPress,
   onRelease,
   label,
+  menu,
 }: {
+  /** Menu contextuel (clic droit / Maj+F10) d'un pad, ou null s'il n'en a pas. */
+  menu?: (index: number) => MenuEntry[] | null;
   rows: number;
   cols: number;
   pads: PadData[]; // rangée par rangée, longueur rows*cols
@@ -126,7 +130,8 @@ export function PadGrid({
         <div role="row" key={r} className="contents">
           {Array.from({ length: cols }, (_, c) => {
             const i = r * cols + c;
-            return (
+            const items = menu?.(i);
+            const pad = (
               <Pad
                 key={i}
                 name={`Colonne ${c + 1}, ligne ${r + 1}${pads[i].label ? ` : ${pads[i].label}` : ""}`}
@@ -138,6 +143,13 @@ export function PadGrid({
                 }}
                 onRelease={() => onRelease?.(i)}
               />
+            );
+            return items ? (
+              <ContextMenu key={i} items={items}>
+                {pad}
+              </ContextMenu>
+            ) : (
+              pad
             );
           })}
         </div>

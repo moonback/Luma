@@ -104,14 +104,11 @@ pub struct Leds {
 
 impl Leds {
     /// Ce que le contrôleur doit afficher pour cet état de surface.
-    /// Pad actif = couleur pleine ; couleur disponible = même couleur à 15 % ; colonne sans groupe = éteint.
+    /// Pad actif = couleur pleine ; couleur disponible = même couleur à 15 % ; case mémoire vide = éteint.
     pub fn from_surface(s: &SurfaceView) -> Self {
         let mut pads = [Rgb::BLACK; 64];
         for c in &s.columns {
-            if c.group_id.is_none() {
-                continue;
-            }
-            for (r, p) in c.pads.iter().enumerate() {
+            for (r, p) in c.pads.iter().enumerate().filter(|(_, p)| !p.empty) {
                 let k = if p.active { 1.0 } else { 0.15 };
                 pads[pad_note(c.col, r as u8 + 1) as usize] = p.color.scaled(k);
             }
@@ -151,7 +148,7 @@ impl Leds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luma_engine::{ColumnView, PadView, PALETTE};
+    use luma_engine::{ColumnView, PadView, RoleView, PALETTE};
 
     fn surface() -> SurfaceView {
         SurfaceView {
@@ -161,11 +158,16 @@ mod tests {
             columns: (1..=8)
                 .map(|col| ColumnView {
                     col,
+                    role: if col <= 6 { RoleView::Group } else { RoleView::Memory },
                     group_id: (col <= 6).then(|| format!("grp-{col}")),
                     label: String::new(),
                     level: 0,
                     muted: col == 2,
-                    pads: PALETTE.iter().enumerate().map(|(i, &c)| PadView { color: c, active: col == 1 && i == 1 }).collect(),
+                    pads: PALETTE
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &c)| PadView { color: c, active: col == 1 && i == 1, empty: col > 6, momentary: false, label: None })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -240,7 +242,7 @@ mod tests {
         let leds = Leds::from_surface(&s);
         assert_eq!(leds.pads[pad_note(1, 2) as usize], Rgb::new(255, 0, 0)); // pad actif : rouge plein
         assert_eq!(leds.pads[pad_note(1, 1) as usize], Rgb::WHITE.scaled(0.15)); // disponible : atténué
-        assert_eq!(leds.pads[pad_note(7, 1) as usize], Rgb::BLACK); // colonne sans groupe
+        assert_eq!(leds.pads[pad_note(7, 1) as usize], Rgb::BLACK); // case mémoire vide
         assert!(leds.track[1] && !leds.track[0]);
 
         let full = leds.diff(None);

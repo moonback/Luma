@@ -70,8 +70,12 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   onConfirm,
+  onCancel,
+  cancelLabel = "Annuler",
   danger = true,
 }: {
+  onCancel?: () => void;
+  cancelLabel?: string;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   title: string;
@@ -89,7 +93,7 @@ export function ConfirmDialog({
           <AlertDialog.Description className="mt-2 text-sm text-text-muted">{description}</AlertDialog.Description>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
-              <Button autoFocus>Annuler</Button>
+              <Button autoFocus onClick={onCancel}>{cancelLabel}</Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
               <Button variant={danger ? "danger" : "primary"} onClick={onConfirm}>

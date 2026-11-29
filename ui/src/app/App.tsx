@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Cable, FolderOpen, Save, SlidersVertical, Spline } from "lucide-react";
 import { Button } from "../components/Button";
-import { Menu, useToast } from "../components/Overlays";
+import { ConfirmDialog, Menu, useToast } from "../components/Overlays";
 import { SimBadge, StatusPill } from "../components/Status";
 import { connect, type EngineLink } from "../engine/link";
-import type { Command, PatchView as PV, ShowInfo } from "../engine/types";
+import type { Command, PatchView as PV, RecoveryInfo, ShowInfo } from "../engine/types";
 import { globalShortcutsAllowed } from "../lib/shortcuts";
 import { Console } from "./Console";
 import { PatchView } from "./PatchView";
@@ -21,6 +21,7 @@ export function App() {
   const [info, setInfo] = useState<ShowInfo | null>(null);
   const [view, setView] = useState<PV | null>(null);
   const [screen, setScreen] = useState<Screen>("console");
+  const [recovery, setRecovery] = useState<RecoveryInfo | null>(null);
   const snap = useSnapshot(link);
 
   useEffect(() => {
@@ -49,7 +50,9 @@ export function App() {
   }, [link]);
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    // Un arrêt brutal a laissé une copie de secours : on propose de la récupérer avant tout.
+    void link?.recoveryCheck().then(setRecovery, () => {});
+  }, [refresh, link]);
 
   const send = useCallback((c: Command) => link && void run(link.command(c)), [link, run]);
 
@@ -155,12 +158,36 @@ export function App() {
         </div>
       </header>
 
+      <ConfirmDialog
+        open={recovery !== null}
+        // Pas de fermeture implicite (Échap, clic à côté) : le choix doit être explicite.
+        onOpenChange={() => {}}
+        onCancel={() => {
+          if (link) void run(link.recoveryDiscard());
+          setRecovery(null);
+        }}
+        cancelLabel="Supprimer la copie"
+        danger={false}
+        title="Récupérer le travail non enregistré ?"
+        description={
+          recovery
+            ? `Luma s'est arrêté sans que « ${recovery.name} » soit enregistré. Une copie de secours du ${new Date(recovery.saved_at * 1000).toLocaleString("fr-FR")} est disponible. « Supprimer la copie » l'efface définitivement.`
+            : ""
+        }
+        confirmLabel="Récupérer"
+        onConfirm={async () => {
+          if (!link) return;
+          setRecovery(null);
+          if (await run(link.recoveryRestore(), "Show récupéré : pensez à l'enregistrer")) await refresh();
+        }}
+      />
+
       <main className="min-h-0 flex-1 p-1">
         {!snap || !view ? (
           <p className="p-6 text-sm text-text-muted" aria-live="polite">Connexion au moteur…</p>
         ) : screen === "console" ? (
           <div className="grid h-full min-h-0 grid-cols-[minmax(560px,640px)_1fr] gap-1">
-            <Console snap={snap} send={send} />
+            {link && <Console snap={snap} send={send} link={link} run={run} />}
             <section aria-label="Plan de scène" className="flex min-h-0 flex-col gap-2 rounded-md bg-surface p-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-xs font-semibold tracking-wider text-text-muted uppercase">Plan de scène</h2>

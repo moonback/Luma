@@ -11,9 +11,13 @@ export interface FixtureView {
 export interface PadView {
   color: Hex;
   active: boolean;
+  empty: boolean;
+  momentary: boolean;
+  label: string | null;
 }
 export interface ColumnView {
   col: number;
+  role: "group" | "memory";
   group_id: string | null;
   label: string;
   level: number;
@@ -151,4 +155,22 @@ export interface MidiStatus {
   link: "connected" | "unconfirmed" | "disconnected";
   messages_in: number;
   last_error: string | null;
+}
+
+export interface RecoveryInfo {
+  name: string;
+  origin: string | null;
+  saved_at: number;
+}
+
+export type MemBehavior = "toggle" | "flash" | "flash_solo";
+export interface Memory {
+  id: string;
+  page: number;
+  col: number;
+  row: number;
+  name: string;
+  fade_ms: number;
+  behavior: MemBehavior;
+  values: Record<string, { color: Hex | null; level: number | null }>;
 }

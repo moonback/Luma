@@ -5,7 +5,7 @@
 //! shortcut: copie de travail en mémoire, pas encore d'autosave dans %LOCALAPPDATA%\Luma\recovery
 //! (architecture.md § 6.3) ; à ajouter avant tout usage en spectacle.
 
-use luma_model::{Fixture, Group, Patch, Profile};
+use luma_model::{Fixture, Group, Memory, Patch, Profile};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -121,14 +121,31 @@ impl ShowStore {
             "UPDATE show_meta SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), app_version = ?1",
             params![env!("CARGO_PKG_VERSION")],
         )?;
+        self.write_copy(path)?;
+        self.path = Some(path.to_path_buf());
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Copie atomique du show courant (sauvegarde automatique) sans changer son chemin ni son état.
+    pub fn write_copy(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         let tmp = path.with_extension(format!("{EXTENSION}.tmp"));
         let _ = std::fs::remove_file(&tmp); // VACUUM INTO refuse une cible existante
         self.conn.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()])?;
         std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?; // Windows : fsync exige un accès en écriture
         std::fs::rename(&tmp, path)?; // remplace la cible (MoveFileEx REPLACE_EXISTING sous Windows)
-        self.path = Some(path.to_path_buf());
-        self.dirty = false;
         Ok(())
+    }
+
+    /// Ouvre une copie de récupération comme un show non enregistré, rattaché à son fichier d'origine.
+    pub fn open_recovered(copy: &Path, origin: Option<PathBuf>) -> Result<Self> {
+        let mut s = Self::open(copy)?;
+        s.path = origin;
+        s.dirty = true;
+        Ok(s)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -257,6 +274,55 @@ impl ShowStore {
         Ok(())
     }
 
+    /// Mémoires du show (une mémoire = une ligne `memories` + son cue 1 qui porte les valeurs partielles).
+    pub fn load_memories(&self) -> Result<Vec<Memory>> {
+        let mut st = self.conn.prepare(
+            "SELECT m.id, m.page, m.col, m.row, m.name, m.fade_ms, m.behavior, c.values_json
+             FROM memories m LEFT JOIN cues c ON c.memory_id = m.id AND c.position = 1
+             ORDER BY m.page, m.col, m.row",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u8>(1)?,
+                r.get::<_, u8>(2)?,
+                r.get::<_, u8>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, u32>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, page, col, row, name, fade_ms, behavior, values) = row?;
+            let behavior = serde_json::from_value(serde_json::Value::String(behavior))?;
+            let values = values.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_default();
+            out.push(Memory { id, page, col, row, name, fade_ms, behavior, values });
+        }
+        Ok(out)
+    }
+
+    /// Remplace toutes les mémoires du show (transaction unique).
+    pub fn save_memories(&mut self, memories: &[Memory]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM memories", [])?; // les cues suivent (ON DELETE CASCADE)
+        for m in memories {
+            let behavior = serde_json::to_value(m.behavior)?.as_str().unwrap_or("toggle").to_string();
+            tx.execute(
+                "INSERT INTO memories(id, page, col, row, name, fade_ms, behavior) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![m.id, m.page, m.col, m.row, m.name, m.fade_ms, behavior],
+            )?;
+            tx.execute(
+                "INSERT INTO cues(id, memory_id, position, values_json) VALUES (?1, ?2, 1, ?3)",
+                params![format!("{}-c1", m.id), m.id, serde_json::to_string(&m.values)?],
+            )?;
+        }
+        tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Alerte de chevauchement calculée par la base (vue v_address_overlaps).
     pub fn overlaps(&self) -> Result<Vec<(String, String)>> {
         let mut st = self.conn.prepare("SELECT fixture_a, fixture_b FROM v_address_overlaps ORDER BY fixture_a, fixture_b")?;
@@ -366,6 +432,46 @@ mod tests {
         let other = dir.path().join("autre.lumashow");
         Connection::open(&other).unwrap().execute_batch("CREATE TABLE t(x)").unwrap();
         assert!(matches!(ShowStore::open(&other), Err(StoreError::NotAShow(_))));
+    }
+
+    #[test]
+    fn copy_does_not_change_state_and_recovered_show_is_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("recovery").join("current.lumashow");
+        let origin = dir.path().join("concert.lumashow");
+        let mut s = ShowStore::new("Concert").unwrap();
+        s.save_patch(&sample()).unwrap();
+        s.write_copy(&copy).unwrap();
+        assert!(s.is_dirty() && s.path().is_none(), "la copie ne vaut pas enregistrement");
+        let r = ShowStore::open_recovered(&copy, Some(origin.clone())).unwrap();
+        assert_eq!(r.load_patch().unwrap(), sample());
+        assert!(r.is_dirty());
+        assert_eq!(r.path(), Some(origin.as_path()));
+    }
+
+    #[test]
+    fn memories_roundtrip_and_constraints() {
+        use luma_model::{MemBehavior, MemValue, Rgb};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("m.lumashow");
+        let mut s = ShowStore::new("M").unwrap();
+        let m = Memory {
+            id: "mem-1".into(),
+            page: 2,
+            col: 3,
+            row: 4,
+            name: "Ballade".into(),
+            fade_ms: 1500,
+            behavior: MemBehavior::FlashSolo,
+            values: [("fx0".to_string(), MemValue { color: Some(Rgb::new(0, 64, 255)), level: None })].into_iter().collect(),
+        };
+        s.save_memories(std::slice::from_ref(&m)).unwrap();
+        s.save_as(&file).unwrap();
+        assert_eq!(ShowStore::open(&file).unwrap().load_memories().unwrap(), vec![m.clone()]);
+        // Deux mémoires sur le même pad : refusé par la base, rien n'est écrit.
+        let dup = Memory { id: "mem-2".into(), ..m.clone() };
+        assert!(s.save_memories(&[m.clone(), dup]).is_err());
+        assert_eq!(s.load_memories().unwrap(), vec![m]);
     }
 
     #[test]

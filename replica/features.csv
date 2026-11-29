@@ -57,25 +57,25 @@ Vue curseurs bruts par canal,stage-2d,should,yes,no,
 Effets barre/matrice (chenillard / onde / arc-en-ciel / scintillement),stage-2d,could,yes,no,
 Plan en plein écran sur second moniteur,stage-2d,could,yes,no,
 Surface de pads 8 colonnes avec faders + master,live,must,yes,yes,"grille 8×8, 8 faders, master ; clavier + souris ; testé"
-Rôle des colonnes : groupe / mémoire / FX / position,live,must,yes,partial,rôle groupe uniquement (page 1)
+Rôle des colonnes : groupe / mémoire / FX / position,live,must,yes,partial,groupe et mémoire (disposition fixe) ; FX et position à venir
 20 pages de layout (changer de page ne change pas la lumière),live,should,yes,partial,pagination 1–20 et règle « page sans effet » testée ; pages 2–20 vides tant que le layout n'est pas éditable
 Pad couleur par groupe + fader de niveau,live,must,yes,yes,"couleur LTP, intensité HTP ; testé"
 Boutons mute par colonne,live,must,yes,yes,testé
 CLEAR (faders à 0 / pads en blanc),live,must,yes,yes,testé
 Blackout,live,must,yes,yes,prioritaire sur tout ; testé
 Option pad couleur sur fader baissé = flash,live,could,yes,no,
-Mémoires : REC Mémoire sur pad (64 = 8x8),live,must,yes,no,
-Mémoires partielles (ne modifient que leur contenu),live,must,yes,no,sémantique clé du moteur de fusion
-Comportement mémoire interrupteur / flash / flash solo,live,should,yes,no,
-Fondu par mémoire,live,must,yes,no,
-Menu mémoire : renommer / couleur / déplacer / effacer / effet lié,live,should,yes,no,
+Mémoires : REC Mémoire sur pad (64 = 8x8),live,must,yes,yes,"REC mémoire puis pad d'une colonne de mémoires ; colonnes 7–8 de la page 1 et pages 2–20 entières ; testé de bout en bout (enregistrer, rappeler, enregistrer le show, rouvrir)"
+Mémoires partielles (ne modifient que leur contenu),live,must,yes,yes,"seuls les projecteurs allumés et leurs attributs entrent ; testé (couleur seule, niveau seul)"
+Comportement mémoire interrupteur / flash / flash solo,live,should,yes,yes,testé moteur + menu clic droit
+Fondu par mémoire,live,must,yes,partial,"fondu d'intensité (0, 1, 3 s au menu ; 0–60 s via l'API), repart de l'état atteint ; la couleur bascule sans fondu"
+Menu mémoire : renommer / couleur / déplacer / effacer / effet lié,live,should,yes,partial,"comportement, fondu, effacer ; pas encore renommer, couleur, déplacer, effet lié"
 Contenu d'une mémoire éditable (projecteur x paramètre),live,could,yes,no,
 Cues multiples par mémoire + enchaînement auto / boucle,live,could,yes,no,
 Export / import d'un cue,live,could,yes,no,
 Mémoires par défaut (une colonne par groupe),live,should,yes,no,
 Bouton multifonction TAP / GO / FLASH / FLASH KILL / PAGE+1,live,should,yes,no,
 TAP tempo pour la vitesse des effets,live,must,yes,no,
-Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4, 8 de architecture.md §5 ; mémoires, effets, timeline, IA, flash à venir"
+Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4, 5 (mémoires) et 8 de architecture.md §5 ; effets, timeline, IA, flash global à venir"
 Override manuel temporaire pendant la lecture d'une séquence,engine,should,yes,no,
 Effets exclusifs ou superposés,engine,should,yes,no,
 Éditeur d'effets à couches,effects,must,yes,no,
@@ -168,10 +168,10 @@ Import de scène GLB / GLTF,stage-3d,could,yes,no,
 Écrans vidéo dans le décor (média en cours),stage-3d,could,yes,no,
 Ambiance salle et qualité de rendu,stage-3d,could,yes,no,
 Machine à fumée avec jet visible,stage-3d,could,yes,no,
-Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"fichier .lumashow (SQLite, schéma complet) enregistré atomiquement ; seuls patch et groupes ont du contenu à ce stade"
+Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"fichier .lumashow : patch, groupes et mémoires ; sauvegarde auto + récupération ; playlist/séquences/effets à venir"
 Chemins médias relatifs / portabilité du show,project,should,yes,no,
 Versionnage du format et migration,project,should,no,no,ajout propre au clone
-Sauvegarde auto / récupération après crash,project,should,no,no,ajout propre au clone (sécurité en live)
+Sauvegarde auto / récupération après crash,project,should,no,yes,"copie après chaque modification + toutes les 30 s dans %LOCALAPPDATA%\Lumaecovery ; proposée au démarrage, choix explicite ; testé (plantage simulé)"
 Interface multilingue,i18n,could,yes,no,FR d'abord
 Bibliothèque propriétaire de 5000+ fixtures,fixtures,could,yes,skip,contenu propriétaire; remplacé par OFL CC0 + QLC+ Apache 2.0
 Compte utilisateur / connexion Google et Apple,account,could,yes,skip,hors périmètre (service de l'éditeur)

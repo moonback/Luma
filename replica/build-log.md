@@ -81,3 +81,26 @@
 - **Aucun essai sur matériel réel** : ni node, ni interface FTDI, ni contrôleur MIDI sur la machine. La marche à suivre est dans `backend.md`.
 - Captures : `clone-screens/S02-sortie-artnet-1280x720.jpg` et `S24-midi-1280x720.jpg`.
 - Fonctionnalités indispensables (79) : 9 faites, 22 partielles, 48 à faire.
+
+## 2026-11-29 : sauvegarde automatique et mémoires
+
+- **Sauvegarde automatique** :
+  - une copie atomique du show est faite après chaque modification et toutes les 30 s, dans `%LOCALAPPDATA%\Lumaecovery` ;
+  - au démarrage, une copie laissée par un arrêt brutal est proposée. Le choix est explicite : « Récupérer » ou « Supprimer la copie » ; Échap ne décide rien ;
+  - tant que la question n'est pas tranchée, aucune nouvelle copie n'écrase l'ancienne ;
+  - enregistrer, ouvrir ou créer un show supprime la copie ;
+  - « Fermer sans enregistrer » la supprime aussi.
+- **Défaut trouvé et corrigé avant livraison** : dans la première version du dialogue, cliquer sur « Récupérer » déclenchait aussi la fermeture, qui supprimait la copie.
+- **Mémoires** (couche 5 du moteur) :
+  - REC mémoire, mémoires partielles, interrupteur exclusif par colonne ;
+  - flash, flash solo ;
+  - fondu d'intensité qui repart de l'état atteint ;
+  - fader et mute de colonne ;
+  - enregistrement dans le show ;
+  - LED de l'APC (cases vides éteintes).
+- **Disposition** : page 1 = groupes, puis colonnes de mémoires ; pages 2 à 20 = mémoires.
+- **Tests** : 74 tests Rust, 0 avertissement. Un test instable (attente fixe de 100 ms sous charge) a été remplacé par une attente sur les ticks du moteur, stable sur trois passes.
+- **Non vérifié** :
+  - la fenêtre Tauri n'a pas été relancée après ce lot : les commandes sont couvertes par les tests `luma-app`, et l'interface a été vérifiée dans l'aperçu ;
+  - le REC depuis l'APC (seulement depuis l'écran pour l'instant).
+- **Fonctionnalités indispensables** (79) : voir `features.csv`.

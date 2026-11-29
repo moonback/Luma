@@ -191,6 +191,54 @@ impl Patch {
     }
 }
 
+/// Comportement d'un pad mémoire.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemBehavior {
+    /// L'appui pose la mémoire ; un autre pad de la même colonne la remplace ; réappuyer l'éteint.
+    #[default]
+    Toggle,
+    /// Active seulement tant que le pad est tenu.
+    Flash,
+    /// Comme Flash, en masquant les autres mémoires pendant l'appui.
+    FlashSolo,
+}
+
+/// Ce qu'une mémoire impose à un projecteur. `None` = ne touche pas cet attribut (mémoire partielle).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MemValue {
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    /// 0..=100
+    #[serde(default)]
+    pub level: Option<u8>,
+}
+
+/// Une mémoire : un état partiel de la scène, rappelé par un pad (page, colonne, rangée).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Memory {
+    pub id: String,
+    pub page: u8,
+    pub col: u8,
+    pub row: u8,
+    pub name: String,
+    pub fade_ms: u32,
+    pub behavior: MemBehavior,
+    /// Par projecteur (id) ; les projecteurs absents ne sont pas touchés.
+    pub values: std::collections::BTreeMap<String, MemValue>,
+}
+
+impl Memory {
+    /// Couleur du pad : la couleur la plus lumineuse contenue, ou blanc si la mémoire n'a pas de couleur.
+    pub fn pad_color(&self) -> Rgb {
+        self.values
+            .values()
+            .filter_map(|v| v.color)
+            .max_by_key(|c| c.r as u16 + c.g as u16 + c.b as u16)
+            .unwrap_or(Rgb::WHITE)
+    }
+}
+
 /// Une trame complète : 4 univers × 512 canaux (index 0 = univers 1, canal 1).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DmxFrame(pub Box<[[u8; 512]; 4]>);

@@ -9,7 +9,7 @@ use luma_engine::runtime::{self, EngineHandle};
 #[cfg(test)]
 use luma_engine::runtime::Snapshot;
 use luma_engine::{Command, Engine};
-use luma_model::{builtin_profiles, Fixture, Patch, Profile};
+use luma_model::{builtin_profiles, Fixture, MemBehavior, MemValue, Memory, Patch, Profile};
 use luma_store::{new_id, ShowStore};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -46,6 +46,15 @@ impl Settings {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
+}
+
+/// Copie de récupération trouvée au démarrage (show non enregistré lors d'un arrêt brutal).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RecoveryInfo {
+    pub name: String,
+    pub origin: Option<String>,
+    /// Secondes depuis l'époque Unix.
+    pub saved_at: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -90,6 +99,9 @@ pub struct App {
     settings_path: Option<PathBuf>,
     artnet: Option<Arc<ArtNetService>>,
     midi: Option<ApcLink>,
+    recovery_dir: Option<PathBuf>,
+    /// Une copie attend la décision de l'utilisateur : pas d'autosave tant qu'elle n'est pas traitée.
+    recovery_pending: bool,
 }
 
 impl App {
@@ -109,6 +121,8 @@ impl App {
             settings_path,
             artnet: None,
             midi: None,
+            recovery_dir: None,
+            recovery_pending: false,
         })
     }
 
@@ -137,6 +151,61 @@ impl App {
 
     pub fn midi_status(&self) -> Option<MidiStatus> {
         self.midi.as_ref().map(|m| m.status())
+    }
+
+    /// Active la sauvegarde automatique dans ce dossier (copie + métadonnées).
+    pub fn with_recovery(mut self, dir: PathBuf) -> Self {
+        self.recovery_dir = Some(dir);
+        self.recovery_pending = self.recovery_check().is_some();
+        self
+    }
+
+    fn recovery_files(&self) -> Option<(PathBuf, PathBuf)> {
+        let d = self.recovery_dir.as_ref()?;
+        Some((d.join("current.lumashow"), d.join("current.json")))
+    }
+
+    /// Copie le show s'il a des modifications non enregistrées. Renvoie true si une copie a été écrite.
+    pub fn autosave(&mut self) -> Result<bool, String> {
+        if self.recovery_pending || !self.store.is_dirty() {
+            return Ok(false);
+        }
+        let Some((copy, meta)) = self.recovery_files() else { return Ok(false) };
+        self.store.write_copy(&copy).map_err(|e| e.to_string())?;
+        let info = RecoveryInfo {
+            name: self.store.name().unwrap_or_default(),
+            origin: self.store.path().map(|p| p.display().to_string()),
+            saved_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        };
+        let tmp = meta.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&info).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &meta).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    pub fn recovery_check(&self) -> Option<RecoveryInfo> {
+        let (copy, meta) = self.recovery_files()?;
+        if !copy.exists() {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(meta).ok()?).ok()
+    }
+
+    pub fn recovery_restore(&mut self) -> Result<ShowInfo, String> {
+        let info = self.recovery_check().ok_or("aucune copie de récupération")?;
+        let (copy, _) = self.recovery_files().ok_or("récupération désactivée")?;
+        self.store = ShowStore::open_recovered(&copy, info.origin.map(PathBuf::from)).map_err(|e| e.to_string())?;
+        self.recovery_pending = false;
+        self.reload_engine()?;
+        Ok(self.info())
+    }
+
+    pub fn recovery_discard(&mut self) {
+        if let Some((copy, meta)) = self.recovery_files() {
+            let _ = std::fs::remove_file(copy);
+            let _ = std::fs::remove_file(meta);
+        }
+        self.recovery_pending = false;
     }
 
     pub fn output_state(&self) -> OutputState {
@@ -218,13 +287,93 @@ impl App {
 
     fn reload_engine(&self) -> Result<(), String> {
         let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let memories = self.store.load_memories().map_err(|e| e.to_string())?;
         self.engine.send(Command::Clear).map_err(|e| e.0)?;
-        self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)
+        self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
+        self.engine.send(Command::SetMemories { memories }).map_err(|e| e.0)
+    }
+
+    pub fn memories(&self) -> Result<Vec<Memory>, String> {
+        self.store.load_memories().map_err(|e| e.to_string())
+    }
+
+    fn commit_memories(&mut self, memories: Vec<Memory>) -> Result<Vec<Memory>, String> {
+        Command::SetMemories { memories: memories.clone() }.check().map_err(|e| e.0)?;
+        self.store.save_memories(&memories).map_err(|e| e.to_string())?;
+        self.engine.send(Command::SetMemories { memories }).map_err(|e| e.0)?;
+        if let Err(e) = self.autosave() {
+            eprintln!("[luma] sauvegarde automatique impossible : {e}");
+        }
+        self.memories()
+    }
+
+    /// Enregistre l'état courant de la scène sur un pad mémoire : chaque projecteur allumé y entre
+    /// avec sa couleur et son niveau ; les projecteurs éteints n'y figurent pas (mémoire partielle).
+    /// Une mémoire existante est remplacée en gardant son nom, son comportement et son fondu.
+    pub fn record_memory(&mut self, page: u8, col: u8, row: u8) -> Result<Vec<Memory>, String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        if luma_engine::column_role(&patch, page, col) != luma_engine::ColumnRole::Memory {
+            return Err("ce pad appartient à un groupe : enregistrez sur une colonne de mémoires".into());
+        }
+        let snap = self.engine.snapshot();
+        let values: std::collections::BTreeMap<String, MemValue> = snap
+            .fixtures
+            .iter()
+            .filter(|f| f.intensity > 0.004)
+            .map(|f| (f.id.clone(), MemValue { color: Some(f.color), level: Some((f.intensity * 100.0).round().clamp(1.0, 100.0) as u8) }))
+            .collect();
+        if values.is_empty() {
+            return Err("rien n'est allumé : réglez une ambiance avant d'enregistrer".into());
+        }
+        let mut all = self.memories()?;
+        match all.iter_mut().find(|m| (m.page, m.col, m.row) == (page, col, row)) {
+            Some(m) => m.values = values,
+            None => all.push(Memory {
+                id: new_id("mem"),
+                page,
+                col,
+                row,
+                name: format!("Mémoire {col}.{row}"),
+                fade_ms: 0,
+                behavior: MemBehavior::Toggle,
+                values,
+            }),
+        }
+        self.commit_memories(all)
+    }
+
+    pub fn update_memory(&mut self, page: u8, col: u8, row: u8, name: Option<String>, behavior: Option<MemBehavior>, fade_ms: Option<u32>) -> Result<Vec<Memory>, String> {
+        let mut all = self.memories()?;
+        let m = all.iter_mut().find(|m| (m.page, m.col, m.row) == (page, col, row)).ok_or("mémoire introuvable")?;
+        if let Some(n) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            m.name = n.chars().take(40).collect();
+        }
+        if let Some(b) = behavior {
+            m.behavior = b;
+        }
+        if let Some(f) = fade_ms {
+            if f > 60_000 {
+                return Err("fondu limité à 60 s".into());
+            }
+            m.fade_ms = f;
+        }
+        self.commit_memories(all)
+    }
+
+    pub fn delete_memory(&mut self, page: u8, col: u8, row: u8) -> Result<Vec<Memory>, String> {
+        let mut all = self.memories()?;
+        let before = all.len();
+        all.retain(|m| (m.page, m.col, m.row) != (page, col, row));
+        if all.len() == before {
+            return Err("mémoire introuvable".into());
+        }
+        self.commit_memories(all)
     }
 
     pub fn new_show(&mut self) -> Result<ShowInfo, String> {
         self.store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         self.reload_engine()?;
+        self.recovery_discard();
         Ok(self.info())
     }
 
@@ -232,6 +381,7 @@ impl App {
         // En cas d'échec, l'ancien show reste ouvert.
         self.store = ShowStore::open(path).map_err(|e| e.to_string())?;
         self.reload_engine()?;
+        self.recovery_discard();
         Ok(self.info())
     }
 
@@ -244,6 +394,7 @@ impl App {
             self.store.set_name(&stem.to_string_lossy()).map_err(|e| e.to_string())?;
         }
         self.store.save_as(&target).map_err(|e| e.to_string())?;
+        self.recovery_discard(); // le fichier enregistré fait foi
         Ok(self.info())
     }
 
@@ -261,6 +412,9 @@ impl App {
         patch.validate().map_err(|e| e.to_string())?;
         self.store.save_patch(&patch).map_err(|e| e.to_string())?;
         self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
+        if let Err(e) = self.autosave() {
+            eprintln!("[luma] sauvegarde automatique impossible : {e}");
+        }
         self.patch()
     }
 
@@ -391,8 +545,15 @@ mod tests {
         .unwrap()
     }
 
-    fn wait_frame() {
-        sleep(Duration::from_millis(100)); // plusieurs ticks à 40 fps
+    /// Attend que le moteur ait fait au moins 3 ticks depuis l'appel : les commandes déjà envoyées
+    /// sont alors appliquées et visibles dans l'instantané (robuste même sous charge).
+    fn wait_frame(app: &App) {
+        let t0 = app.snapshot().stats.ticks;
+        let start = std::time::Instant::now();
+        while app.snapshot().stats.ticks < t0 + 3 {
+            assert!(start.elapsed() < Duration::from_secs(5), "le moteur ne tourne plus");
+            sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -408,7 +569,7 @@ mod tests {
         // Jouer : Face en bleu à 100 %.
         app.command(Command::PadPress { col: 1, row: 6 }).unwrap();
         app.command(Command::Fader { col: 1, value: 100 }).unwrap();
-        wait_frame();
+        wait_frame(&app);
         let s = app.snapshot();
         assert_eq!(s.fixtures.len(), 4);
         assert!(s.fixtures.iter().all(|f| f.intensity == 1.0 && f.color.hex() == "#0040ff"));
@@ -417,7 +578,7 @@ mod tests {
 
         // Noir.
         app.command(Command::Blackout { on: true }).unwrap();
-        wait_frame();
+        wait_frame(&app);
         assert!(app.snapshot().fixtures.iter().all(|f| f.intensity == 0.0));
 
         // Enregistrer puis rouvrir.
@@ -562,5 +723,76 @@ mod tests {
             assert!(e.unwrap().contains("introuvable"));
             assert!(app.midi_status().is_none());
         }
+    }
+
+    #[test]
+    fn autosave_survives_a_crash_and_can_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("recovery");
+        {
+            let mut app = App::start(None).unwrap().with_recovery(rec.clone());
+            add(&mut app, 3, "grp-A"); // chaque modification déclenche la copie
+            assert!(rec.join("current.lumashow").exists());
+            // « plantage » : l'app disparaît sans enregistrer
+        }
+        let mut app = App::start(None).unwrap().with_recovery(rec.clone());
+        let info = app.recovery_check().expect("copie proposée au redémarrage");
+        assert_eq!(info.name, "Nouveau show");
+        // Tant que l'utilisateur n'a pas répondu, aucune autosave n'écrase la copie.
+        add(&mut app, 1, "grp-B");
+        assert_eq!(App::start(None).unwrap().with_recovery(rec.clone()).recovery_check(), Some(info));
+        let shown = app.recovery_restore().unwrap();
+        assert!(shown.dirty);
+        assert_eq!(app.patch().unwrap().patch.fixtures.len(), 3);
+    }
+
+    #[test]
+    fn saving_removes_the_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("recovery");
+        let mut app = App::start(None).unwrap().with_recovery(rec.clone());
+        add(&mut app, 2, "grp-A");
+        assert!(app.recovery_check().is_some());
+        app.save_show(Some(&dir.path().join("s.lumashow"))).unwrap();
+        assert!(app.recovery_check().is_none());
+        assert!(!app.autosave().unwrap(), "rien à copier : tout est enregistré");
+    }
+
+    #[test]
+    fn record_recall_edit_delete_memory_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 2, "grp-A");
+        // Rien d'allumé : refus clair.
+        assert!(app.record_memory(1, 7, 1).unwrap_err().contains("rien n'est allumé"));
+        // Une ambiance : Face en rouge à 80 %.
+        app.command(Command::PadPress { col: 1, row: 2 }).unwrap();
+        app.command(Command::Fader { col: 1, value: 80 }).unwrap();
+        wait_frame(&app);
+        assert!(app.record_memory(1, 1, 1).unwrap_err().contains("groupe"), "pas d'enregistrement sur une colonne de groupe");
+        let mems = app.record_memory(1, 7, 1).unwrap();
+        assert_eq!(mems.len(), 1);
+        assert!(mems[0].values.values().all(|v| v.level == Some(80) && v.color == Some(luma_model::Rgb::new(255, 0, 0))));
+
+        // Noir sur les groupes, puis rappel de la mémoire : la Face revient en rouge à 80 %.
+        app.command(Command::Clear).unwrap();
+        app.command(Command::PadPress { col: 7, row: 1 }).unwrap();
+        wait_frame(&app);
+        assert!(app.snapshot().fixtures.iter().all(|f| (f.intensity - 0.8).abs() < 0.01 && f.color.hex() == "#ff0000"));
+
+        let mems = app.update_memory(1, 7, 1, Some("Intro".into()), Some(MemBehavior::Flash), Some(2000)).unwrap();
+        assert_eq!((mems[0].name.as_str(), mems[0].behavior, mems[0].fade_ms), ("Intro", MemBehavior::Flash, 2000));
+        assert!(app.update_memory(1, 7, 1, None, None, Some(90_000)).is_err());
+
+        // Enregistré dans le show puis relu.
+        let file = dir.path().join("mem.lumashow");
+        app.save_show(Some(&file)).unwrap();
+        app.new_show().unwrap();
+        assert!(app.memories().unwrap().is_empty());
+        app.open_show(&file).unwrap();
+        assert_eq!(app.memories().unwrap()[0].name, "Intro");
+
+        assert!(app.delete_memory(1, 7, 1).unwrap().is_empty());
+        assert!(app.delete_memory(1, 7, 1).is_err());
     }
 }

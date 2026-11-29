@@ -46,8 +46,11 @@ export function browserPreviewLink(): EngineLink {
         const grp = colGroup(i + 1);
         const s = grp ? g(grp.id) : null;
         return {
-          col: i + 1, group_id: grp?.id ?? null, label: grp?.name ?? "", level: s?.level ?? 0, muted: !!s?.muted,
-          pads: PALETTE.map((c) => ({ color: c, active: !!s && s.seq > 0 && s.color === c })),
+          col: i + 1, role: grp ? "group" as const : "memory" as const, group_id: grp?.id ?? null,
+          label: grp?.name ?? "Mémoires", level: s?.level ?? 100, muted: !!s?.muted,
+          pads: grp
+            ? PALETTE.map((c) => ({ color: c, active: !!s && s.seq > 0 && s.color === c, empty: false, momentary: false, label: null }))
+            : PALETTE.map(() => ({ color: "#000000", active: false, empty: true, momentary: false, label: null })),
         };
       }),
     },
@@ -137,6 +140,12 @@ export function browserPreviewLink(): EngineLink {
     midiConnect: async () => { throw new Error(NOT_HERE); },
     midiDisconnect: async () => {},
     midiStatus: async () => null,
+    recoveryCheck: async () => null,
+    recoveryRestore: async () => { throw new Error(NOT_HERE); },
+    recoveryDiscard: async () => {},
+    memoryRecord: async () => { throw new Error(NOT_HERE); },
+    memoryUpdate: async () => { throw new Error(NOT_HERE); },
+    memoryDelete: async () => { throw new Error(NOT_HERE); },
     async patchDelete(ids) {
       patch.fixtures = patch.fixtures.filter((f) => !ids.includes(f.id));
       patch.groups.forEach((grp) => (grp.members = grp.members.filter((m) => !ids.includes(m))));

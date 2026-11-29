@@ -5,11 +5,11 @@ mod show;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
-use luma_model::{Fixture, Profile};
+use luma_model::{Fixture, MemBehavior, Memory, Profile};
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
-use show::{AddFixtures, App, OutputChoice, OutputState, PatchView, ShowInfo};
+use show::{AddFixtures, App, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -176,9 +176,48 @@ fn midi_status(state: State<AppState>) -> Res<Option<MidiStatus>> {
     Ok(lock(&state)?.midi_status())
 }
 
+#[tauri::command]
+fn recovery_check(state: State<AppState>) -> Res<Option<RecoveryInfo>> {
+    Ok(lock(&state)?.recovery_check())
+}
+
+#[tauri::command]
+fn recovery_restore(state: State<AppState>) -> Res<ShowInfo> {
+    lock(&state)?.recovery_restore()
+}
+
+#[tauri::command]
+fn recovery_discard(state: State<AppState>) -> Res<()> {
+    lock(&state)?.recovery_discard();
+    Ok(())
+}
+
+#[tauri::command]
+fn memories_list(state: State<AppState>) -> Res<Vec<Memory>> {
+    lock(&state)?.memories()
+}
+
+#[tauri::command]
+fn memory_record(state: State<AppState>, page: u8, col: u8, row: u8) -> Res<Vec<Memory>> {
+    lock(&state)?.record_memory(page, col, row)
+}
+
+#[tauri::command]
+fn memory_update(state: State<AppState>, page: u8, col: u8, row: u8, name: Option<String>, behavior: Option<MemBehavior>, fade_ms: Option<u32>) -> Res<Vec<Memory>> {
+    lock(&state)?.update_memory(page, col, row, name, behavior, fade_ms)
+}
+
+#[tauri::command]
+fn memory_delete(state: State<AppState>, page: u8, col: u8, row: u8) -> Res<Vec<Memory>> {
+    lock(&state)?.delete_memory(page, col, row)
+}
+
 fn main() {
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        app = app.with_recovery(PathBuf::from(local).join("Luma").join("recovery"));
+    }
     match app.midi_autoconnect() {
         Some(st) => eprintln!("[luma] contrôleur MIDI ouvert : {} ({:?})", st.input, st.link),
         None => eprintln!("[luma] aucun APC mini mk2 détecté"),
@@ -201,6 +240,10 @@ fn main() {
                         .buttons(MessageDialogButtons::OkCancelCustom("Fermer sans enregistrer".into(), "Annuler".into()))
                         .show(move |close| {
                             if close {
+                                // Choix explicite de perdre les modifications : la copie de secours part aussi.
+                                if let Ok(mut a) = w.state::<AppState>().app.lock() {
+                                    a.recovery_discard();
+                                }
                                 let _ = w.destroy();
                             }
                         });
@@ -228,8 +271,29 @@ fn main() {
             midi_ports,
             midi_connect,
             midi_disconnect,
-            midi_status
+            midi_status,
+            recovery_check,
+            recovery_restore,
+            recovery_discard,
+            memories_list,
+            memory_record,
+            memory_update,
+            memory_delete
         ])
+        .setup(|app| {
+            // Sauvegarde automatique toutes les 30 s (en plus de celle qui suit chaque modification).
+            let handle = app.handle().clone();
+            std::thread::Builder::new().name("luma-autosave".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let state = handle.state::<AppState>();
+                if let Ok(mut a) = state.app.lock() {
+                    if let Err(e) = a.autosave() {
+                        eprintln!("[luma] sauvegarde automatique impossible : {e}");
+                    }
+                }
+            })?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Luma");
 }
