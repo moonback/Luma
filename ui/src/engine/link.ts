@@ -16,6 +16,8 @@ export interface EngineLink {
   pickSavePath(suggested: string): Promise<string | null>;
   patchGet(): Promise<PatchView>;
   profiles(): Promise<Profile[]>;
+  librarySearch(query: string, limit?: number): Promise<Profile[]>;
+  libraryImportProfile(profile: Profile): Promise<Profile>;
   patchAdd(req: AddFixtures): Promise<PatchView>;
   patchUpdate(fixture: Fixture): Promise<PatchView>;
   patchSetGroups(fixtureId: string, groupIds: string[]): Promise<PatchView>;
@@ -70,6 +72,8 @@ async function tauriLink(): Promise<EngineLink> {
     pickSavePath: async (suggested) => await dialog.save({ defaultPath: `${suggested}.lumashow`, filters: FILTER }),
     patchGet: () => invoke("patch_get"),
     profiles: () => invoke("profiles_list"),
+    librarySearch: (query, limit = 50) => invoke("library_search", { query, limit }),
+    libraryImportProfile: (profile) => invoke("library_import_profile", { profile }),
     patchAdd: (req) => invoke("patch_add", { req }),
     patchUpdate: (fixture) => invoke("patch_update_fixture", { fixture }),
     patchSetGroups: (fixtureId, groupIds) => invoke("patch_set_groups", { fixtureId, groupIds }),
