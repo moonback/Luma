@@ -82,24 +82,24 @@ impl FixtureLibrary {
             .collect();
         if limit == 0 { return Ok(vec![]); }
         let cap = limit.min(500) as i64;
-        let mut st = if terms.is_empty() {
-            self.conn.prepare("SELECT profile_json FROM fixture_profiles ORDER BY manufacturer, model LIMIT ?1")?
+        let json_rows: Vec<String> = if terms.is_empty() {
+            let mut st = self.conn.prepare(
+                "SELECT profile_json FROM fixture_profiles ORDER BY manufacturer, model LIMIT ?1"
+            )?;
+            st.query_map(params![cap], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
         } else {
-            self.conn.prepare(
+            let expression = terms.join(" AND ");
+            let mut st = self.conn.prepare(
                 "SELECT p.profile_json FROM fixture_profiles_fts f
                  JOIN fixture_profiles p ON p.id = f.id
                  WHERE fixture_profiles_fts MATCH ?1
                  ORDER BY bm25(fixture_profiles_fts), p.manufacturer, p.model LIMIT ?2"
-            )?
-        };
-        let rows = if terms.is_empty() {
-            st.query_map(params![cap], |r| r.get::<_, String>(0))?
-        } else {
-            let expression = terms.join(" AND ");
+            )?;
             st.query_map(params![expression, cap], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
         };
-        rows.map(|row| {
-            let json = row?;
+        json_rows.into_iter().map(|json| {
             serde_json::from_str(&json).map_err(StoreError::from)
         }).collect()
     }
