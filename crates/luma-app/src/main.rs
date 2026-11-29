@@ -122,6 +122,16 @@ fn patch_delete(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
 }
 
 #[tauri::command]
+fn patch_undo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.patch_undo()
+}
+
+#[tauri::command]
+fn patch_redo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.patch_redo()
+}
+
+#[tauri::command]
 fn output_state(state: State<AppState>) -> Res<OutputState> {
     Ok(lock(&state)?.output_state())
 }
@@ -264,6 +274,8 @@ fn main() {
             patch_update_fixture,
             patch_set_groups,
             patch_delete,
+            patch_undo,
+            patch_redo,
             output_state,
             output_ports,
             output_connect,
