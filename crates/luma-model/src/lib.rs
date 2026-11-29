@@ -426,6 +426,30 @@ mod tests {
     }
 
     #[test]
+    fn legacy_channel_json_gets_empty_advanced_metadata() {
+        let channel: ChannelDef = serde_json::from_str(r#"{"attr":"dimmer","name":"Intensité","default":0}"#).unwrap();
+        assert!(channel.ranges.is_empty());
+        assert_eq!(channel.fine_of, None);
+    }
+
+    #[test]
+    fn channel_ranges_and_wheel_slots_are_serializable() {
+        let channel = ChannelDef {
+            attr: Attr::Strobe,
+            name: "Strobe".into(),
+            default: 0,
+            ranges: vec![ChannelRange { from: 0, to: 15, name: "Ouvert".into() }],
+            fine_of: None,
+        };
+        let encoded = serde_json::to_string(&channel).unwrap();
+        let decoded: ChannelDef = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, channel);
+        let slot = WheelSlot { name: "Rouge".into(), color: Some(Rgb::new(255, 0, 0)), from: 16, to: 31 };
+        let encoded = serde_json::to_string(&slot).unwrap();
+        assert_eq!(serde_json::from_str::<WheelSlot>(&encoded).unwrap(), slot);
+    }
+
+    #[test]
     fn overlaps_ignore_identical_machines() {
         let p = patch(vec![
             fx("a", "generic-rgb", "3 canaux", 1, 1, 3),
