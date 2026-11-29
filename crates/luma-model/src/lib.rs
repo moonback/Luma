@@ -27,12 +27,36 @@ pub enum Attr {
     Special,
 }
 
+/// Plage DMX interprétée d'un canal (bornes inclusives).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ChannelRange {
+    pub from: u8,
+    pub to: u8,
+    pub name: String,
+}
+
+/// Entrée d'une roue indexée (couleur, gobo, prisme, etc.).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct WheelSlot {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    pub from: u8,
+    pub to: u8,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ChannelDef {
     pub attr: Attr,
     pub name: String,
     #[serde(default)]
     pub default: u8,
+    /// Plages fonctionnelles DMX, bornes inclusives.
+    #[serde(default)]
+    pub ranges: Vec<ChannelRange>,
+    /// Nom du canal grossier associé à ce canal fin 16 bits.
+    #[serde(default)]
+    pub fine_of: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -48,6 +72,9 @@ pub struct Profile {
     pub model: String,
     pub kind: String,
     pub modes: Vec<Mode>,
+    /// Roues indexées, par type ("color", "gobo", "prism", …).
+    #[serde(default)]
+    pub wheels: std::collections::BTreeMap<String, Vec<WheelSlot>>,
     pub source: String,
     pub source_license: Option<String>,
 }
@@ -306,7 +333,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 fn ch(attr: Attr, name: &str) -> ChannelDef {
-    ChannelDef { attr, name: name.into(), default: 0 }
+    ChannelDef { attr, name: name.into(), default: 0, ranges: vec![], fine_of: None }
 }
 
 /// Profils génériques écrits pour Luma (pas issus d'une bibliothèque tierce).
@@ -317,6 +344,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
         model: model.into(),
         kind: kind.into(),
         modes,
+        wheels: std::collections::BTreeMap::new(),
         source: "user".into(),
         source_license: None,
     };
