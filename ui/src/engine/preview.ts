@@ -96,6 +96,15 @@ export function browserPreviewLink(): EngineLink {
     pickSavePath: async () => null,
     patchGet: async () => view(),
     profiles: async () => PROFILES,
+    librarySearch: async (query, limit = 50) => PROFILES.filter((p) =>
+      [p.manufacturer, p.model, p.kind].join(" ").toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())
+    ).slice(0, limit),
+    libraryImportProfile: async (profile) => {
+      const index = PROFILES.findIndex((p) => p.id === profile.id);
+      if (index >= 0) PROFILES[index] = structuredClone(profile);
+      else PROFILES.push(structuredClone(profile));
+      return profile;
+    },
     async patchAdd(req: AddFixtures) {
       record();
       const p = PROFILES.find((x) => x.id === req.profile_id)!;
