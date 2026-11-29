@@ -390,9 +390,10 @@ impl App {
 
     pub fn open_show(&mut self, path: &Path) -> Result<ShowInfo, String> {
         // En cas d'échec, l'ancien show reste ouvert.
+        let next = ShowStore::open(path).map_err(|e| e.to_string())?;
+        self.store = next;
         self.undo_stack.clear();
         self.redo_stack.clear();
-        self.store = ShowStore::open(path).map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
         Ok(self.info())
@@ -435,12 +436,12 @@ impl App {
     fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
         patch.validate().map_err(|e| e.to_string())?;
         let before = self.store.load_patch().map_err(|e| e.to_string())?;
-        if before != patch {
-            self.undo_stack.push(EditOp::ReplacePatch { before, after: patch.clone() });
-            if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
-            self.redo_stack.clear();
-        }
-        self.apply_patch(patch)
+        if before == patch { return self.patch(); }
+        let view = self.apply_patch(patch.clone())?;
+        self.undo_stack.push(EditOp::ReplacePatch { before, after: patch });
+        if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
+        self.redo_stack.clear();
+        Ok(view)
     }
 
     pub fn patch_undo(&mut self) -> Result<PatchView, String> {
