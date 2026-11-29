@@ -80,6 +80,11 @@ pub struct PatchView {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+#[derive(Clone, Debug)]
+pub enum EditOp {
+    ReplacePatch { before: Patch, after: Patch },
+}
+
 pub struct AddFixtures {
     pub profile_id: String,
     pub mode_name: Option<String>,
@@ -102,6 +107,8 @@ pub struct App {
     recovery_dir: Option<PathBuf>,
     /// Une copie attend la décision de l'utilisateur : pas d'autosave tant qu'elle n'est pas traitée.
     recovery_pending: bool,
+    undo_stack: Vec<EditOp>,
+    redo_stack: Vec<EditOp>,
 }
 
 impl App {
@@ -123,6 +130,8 @@ impl App {
             midi: None,
             recovery_dir: None,
             recovery_pending: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         })
     }
 
@@ -371,6 +380,8 @@ impl App {
     }
 
     pub fn new_show(&mut self) -> Result<ShowInfo, String> {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
@@ -379,6 +390,8 @@ impl App {
 
     pub fn open_show(&mut self, path: &Path) -> Result<ShowInfo, String> {
         // En cas d'échec, l'ancien show reste ouvert.
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.store = ShowStore::open(path).map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
@@ -408,7 +421,7 @@ impl App {
     }
 
     /// Valide, enregistre dans le show, puis envoie au moteur. En cas d'erreur, rien ne change.
-    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+    fn apply_patch(&mut self, patch: Patch) -> Result<PatchView, String> {
         patch.validate().map_err(|e| e.to_string())?;
         self.store.save_patch(&patch).map_err(|e| e.to_string())?;
         self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
@@ -416,6 +429,42 @@ impl App {
             eprintln!("[luma] sauvegarde automatique impossible : {e}");
         }
         self.patch()
+    }
+
+    /// Une opération d'édition conserve les états avant/après ; l'historique est borné à 100 actions.
+    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+        patch.validate().map_err(|e| e.to_string())?;
+        let before = self.store.load_patch().map_err(|e| e.to_string())?;
+        if before != patch {
+            self.undo_stack.push(EditOp::ReplacePatch { before, after: patch.clone() });
+            if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
+            self.redo_stack.clear();
+        }
+        self.apply_patch(patch)
+    }
+
+    pub fn patch_undo(&mut self) -> Result<PatchView, String> {
+        let op = self.undo_stack.pop().ok_or("aucune modification à annuler")?;
+        match op {
+            EditOp::ReplacePatch { before, after } => {
+                match self.apply_patch(before.clone()) {
+                    Ok(view) => { self.redo_stack.push(EditOp::ReplacePatch { before, after }); Ok(view) }
+                    Err(e) => { self.undo_stack.push(EditOp::ReplacePatch { before, after }); Err(e) }
+                }
+            }
+        }
+    }
+
+    pub fn patch_redo(&mut self) -> Result<PatchView, String> {
+        let op = self.redo_stack.pop().ok_or("aucune modification à rétablir")?;
+        match op {
+            EditOp::ReplacePatch { before, after } => {
+                match self.apply_patch(after.clone()) {
+                    Ok(view) => { self.undo_stack.push(EditOp::ReplacePatch { before, after }); Ok(view) }
+                    Err(e) => { self.redo_stack.push(EditOp::ReplacePatch { before, after }); Err(e) }
+                }
+            }
+        }
     }
 
     pub fn add_fixtures(&mut self, req: AddFixtures) -> Result<PatchView, String> {
