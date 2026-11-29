@@ -85,6 +85,17 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
     }
   };
 
+  const importOfl = async (file: File | undefined) => {
+    if (!file) return;
+    const json = await file.text();
+    const imported = await run(link.libraryImportOfl(json), "Profil OFL importé dans la bibliothèque");
+    if (imported) {
+      setProfileQuery(imported.model);
+      setProfiles(await link.librarySearch(imported.model, 100));
+      setProfileId(imported.id);
+    }
+  };
+
   const add = async () => {
     const v = await run(
       link.patchAdd({
@@ -172,6 +183,16 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
               aria-label="Importer un profil QLC+ QXF"
               className="max-w-40 text-xs file:mr-2 file:rounded-sm file:border file:border-border-input file:bg-surface-3 file:px-2 file:py-1 file:text-text"
               onChange={(e) => { void importQxf(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Importer OFL JSON
+            <input
+              type="file"
+              accept=".json,application/json"
+              aria-label="Importer un profil Open Fixture Library JSON"
+              className="max-w-40 text-xs file:mr-2 file:rounded-sm file:border file:border-border-input file:bg-surface-3 file:px-2 file:py-1 file:text-text"
+              onChange={(e) => { void importOfl(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}
             />
           </label>
           <Button type="submit" variant="primary" icon={<Plus size={16} />}>
