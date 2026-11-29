@@ -645,6 +645,28 @@ mod tests {
     }
 
     #[test]
+    fn patch_undo_redo_restores_full_patch_state() {
+        let mut app = App::start(None).unwrap();
+        let initial = app.patch().unwrap().patch;
+        let added = add(&mut app, 2, "grp-A");
+        assert_eq!(added.patch.fixtures.len(), 2);
+
+        let undone = app.patch_undo().unwrap();
+        assert_eq!(undone.patch.fixtures.len(), initial.fixtures.len());
+        assert!(undone.patch.groups.iter().all(|g| g.members.is_empty()));
+
+        let redone = app.patch_redo().unwrap();
+        assert_eq!(redone.patch.fixtures.len(), 2);
+        assert_eq!(redone.patch.groups.iter().find(|g| g.id == "grp-A").unwrap().members.len(), 2);
+
+        assert!(app.patch_redo().is_err());
+        let id = redone.patch.fixtures[0].id.clone();
+        app.delete_fixtures(&[id]).unwrap();
+        assert_eq!(app.patch().unwrap().patch.fixtures.len(), 1);
+        assert_eq!(app.patch_undo().unwrap().patch.fixtures.len(), 2);
+    }
+
+    #[test]
     fn invalid_edit_changes_nothing() {
         let mut app = App::start(None).unwrap();
         let v = add(&mut app, 2, "grp-A");
