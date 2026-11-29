@@ -46,7 +46,7 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
         .finally(() => { if (active) setLibraryBusy(false); });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [link, profileQuery]);
+  }, [link, profileQuery, profileId]);
 
   const undo = async () => { const v = await run(link.patchUndo()); if (v) setView(v); };
   const redo = async () => { const v = await run(link.patchRedo()); if (v) setView(v); };
@@ -79,7 +79,7 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
     const xml = await file.text();
     const imported = await run(link.libraryImportQxf(xml), "Profil QXF importé dans la bibliothèque");
     if (imported) {
-      setProfileQuery("");
+      setProfileQuery(imported.model);
       setProfiles(await link.librarySearch(imported.model, 100));
       setProfileId(imported.id);
     }
@@ -89,6 +89,7 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
     const v = await run(
       link.patchAdd({
         profile_id: profileId,
+        profile: profile ?? null,
         mode_name: null,
         count,
         universe: Number(universe),
