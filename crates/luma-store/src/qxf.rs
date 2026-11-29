@@ -19,11 +19,10 @@ struct RawMode {
     channels: Vec<usize>,
 }
 
-fn attr(e: &BytesStart<'_>, reader: &Reader<&[u8]>, key: &[u8]) -> Option<String> {
+fn attr(e: &BytesStart<'_>, key: &[u8]) -> Option<String> {
     e.attributes().flatten()
-        .find(|a| a.key.local_name().as_ref() == key)
-        .and_then(|a| a.decode_and_unescape_value(reader.decoder()).ok())
-        .map(|s| s.into_owned())
+        .find(|a| a.key.local_name().as_ref().as_bytes() == key)
+        .map(|a| a.normalized_value().into_owned())
 }
 
 fn number(value: Option<String>) -> u8 {
@@ -100,30 +99,30 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
             Ok(Event::Start(e)) => {
                 let tag = e.local_name();
                 match tag.as_ref() {
-                    b"FixtureDefinition" | b"Fixture" => {
-                        manufacturer = attr(&e, &reader, b"Manufacturer").or_else(|| attr(&e, &reader, b"manufacturer")).unwrap_or(manufacturer);
+                    "FixtureDefinition" | "Fixture" => {
+                        manufacturer = attr(&e, b"Manufacturer").or_else(|| attr(&e, &reader, b"manufacturer")).unwrap_or(manufacturer);
                         model = attr(&e, &reader, b"Model").or_else(|| attr(&e, &reader, b"Name")).unwrap_or(model);
                         fixture_type = attr(&e, &reader, b"Type").or_else(|| attr(&e, &reader, b"type")).unwrap_or(fixture_type);
                     }
-                    b"Channels" => in_channels = true,
-                    b"Modes" => in_modes = true,
-                    b"Channel" if in_channels => {
+                    "Channels" => in_channels = true,
+                    "Modes" => in_modes = true,
+                    "Channel" if in_channels => {
                         current_channel = Some(RawChannel {
                             name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
-                            group: attr(&e, &reader, b"Group").unwrap_or_default(),
+                            group: attr(&e, &reader, "Group").unwrap_or_default(),
                             default: number(attr(&e, &reader, b"Default")),
                             ranges: Vec::new(),
                         });
                     }
-                    b"Mode" if in_modes => {
+                    "Mode" if in_modes => {
                         current_mode = Some(RawMode { name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Mode {}", modes.len() + 1)), channels: Vec::new() });
                     }
-                    b"Channel" if in_modes => {
+                    "Channel" if in_modes => {
                         if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, &reader, b"Number").and_then(|s| s.parse::<usize>().ok())) {
                             mode.channels.push(index);
                         }
                     }
-                    b"Capability" if current_channel.is_some() => {
+                    "Capability" if current_channel.is_some() => {
                         pending_range = Some(ChannelRange {
                             from: number(attr(&e, &reader, b"Min")),
                             to: number(attr(&e, &reader, b"Max")),
@@ -131,30 +130,30 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                         });
                         text_target = "Capability".into();
                     }
-                    b"Group" if current_channel.is_some() => text_target = "Group".into(),
+                    "Group" if current_channel.is_some() => text_target = "Group".into(),
                     _ => {}
                 }
             }
             Ok(Event::Empty(e)) => {
                 let tag = e.local_name();
                 match tag.as_ref() {
-                    b"FixtureDefinition" | b"Fixture" => {
+                    "FixtureDefinition" | "Fixture" => {
                         manufacturer = attr(&e, &reader, b"Manufacturer").or_else(|| attr(&e, &reader, b"manufacturer")).unwrap_or(manufacturer);
                         model = attr(&e, &reader, b"Model").or_else(|| attr(&e, &reader, b"Name")).unwrap_or(model);
                         fixture_type = attr(&e, &reader, b"Type").or_else(|| attr(&e, &reader, b"type")).unwrap_or(fixture_type);
                     }
-                    b"Channel" if in_channels => channels.push(RawChannel {
+                    "Channel" if in_channels => channels.push(RawChannel {
                         name: attr(&e, &reader, b"Name").unwrap_or_else(|| format!("Canal {}", channels.len() + 1)),
-                        group: attr(&e, &reader, b"Group").unwrap_or_default(),
+                        group: attr(&e, &reader, "Group").unwrap_or_default(),
                         default: number(attr(&e, &reader, b"Default")),
                         ranges: Vec::new(),
                     }),
-                    b"Channel" if in_modes => {
+                    "Channel" if in_modes => {
                         if let (Some(mode), Some(index)) = (&mut current_mode, attr(&e, &reader, b"Number").and_then(|s| s.parse::<usize>().ok())) {
                             mode.channels.push(index);
                         }
                     }
-                    b"Capability" if current_channel.is_some() => {
+                    "Capability" if current_channel.is_some() => {
                         if let Some(channel) = &mut current_channel {
                             channel.ranges.push(ChannelRange {
                                 from: number(attr(&e, &reader, b"Min")),
@@ -167,7 +166,8 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                let value = e.decode().map_err(|e| e.to_string())?.into_owned();
+                let raw = std::str::from_utf8(e.as_ref()).map_err(|e| format!("Texte QXF non UTF-8 : {e}"))?;
+                let value = quick_xml::escape::unescape(raw).map_err(|e| format!("Texte QXF invalide : {e}"))?.into_owned();
                 match text_target.as_str() {
                     "Group" => if let Some(ch) = &mut current_channel { ch.group = value; },
                     "Capability" => if let Some(range) = &mut pending_range { range.name = value; },
@@ -175,22 +175,22 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 }
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"Channel" if in_channels => {
+                "Channel" if in_channels => {
                     if let Some(channel) = current_channel.take() { channels.push(channel); }
                     text_target.clear();
                 }
-                b"Capability" => {
+                "Capability" => {
                     if let (Some(channel), Some(range)) = (&mut current_channel, pending_range.take()) {
                         channel.ranges.push(range);
                     }
                     text_target.clear();
                 }
-                b"Group" => text_target.clear(),
-                b"Mode" if in_modes => {
+                "Group" => text_target.clear(),
+                "Mode" if in_modes => {
                     if let Some(mode) = current_mode.take() { modes.push(mode); }
                 }
-                b"Channels" => in_channels = false,
-                b"Modes" => in_modes = false,
+                "Channels" => in_channels = false,
+                "Modes" => in_modes = false,
                 _ => {}
             },
             Ok(Event::Eof) => break,
