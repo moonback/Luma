@@ -80,7 +80,6 @@ pub struct PatchView {
 }
 
 #[derive(Deserialize, Clone, Debug)]
-#[derive(Clone, Debug)]
 pub enum EditOp {
     ReplacePatch { before: Patch, after: Patch },
 }
