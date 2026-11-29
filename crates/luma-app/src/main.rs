@@ -5,7 +5,8 @@ mod show;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
-use luma_model::{Fixture, MemBehavior, Memory, Profile};
+use luma_model::{builtin_profiles, Fixture, MemBehavior, Memory, Profile};
+use luma_store::library::FixtureLibrary;
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
@@ -23,6 +24,7 @@ struct AppState {
     app: Mutex<App>,
     subs: Mutex<HashMap<u32, Arc<AtomicBool>>>,
     next_sub: AtomicU32,
+    library: Mutex<FixtureLibrary>,
 }
 
 type Res<T> = Result<T, String>;
@@ -99,6 +101,19 @@ fn patch_get(state: State<AppState>) -> Res<PatchView> {
 #[tauri::command]
 fn profiles_list(state: State<AppState>) -> Res<Vec<Profile>> {
     Ok(lock(&state)?.profiles())
+}
+
+#[tauri::command]
+fn library_search(state: State<AppState>, query: String, limit: Option<usize>) -> Res<Vec<Profile>> {
+    state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?
+        .search(&query, limit.unwrap_or(50)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn library_import_profile(state: State<AppState>, profile: Profile) -> Res<Profile> {
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    library.upsert_profile(&profile).map_err(|e| e.to_string())?;
+    Ok(profile)
 }
 
 #[tauri::command]
@@ -223,6 +238,13 @@ fn memory_delete(state: State<AppState>, page: u8, col: u8, row: u8) -> Res<Vec<
 }
 
 fn main() {
+    let data_root = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let mut library = FixtureLibrary::open(&data_root.join("Luma").join("library.db"))
+        .expect("ouverture de la bibliothèque de projecteurs");
+    for profile in builtin_profiles() {
+        library.upsert_profile(&profile).expect("initialisation des profils intégrés");
+    }
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -234,7 +256,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1) })
+        .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1), library: Mutex::new(library) })
         // Fermer avec un show non enregistré : on demande avant de perdre le travail.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -270,6 +292,8 @@ fn main() {
             show_save,
             patch_get,
             profiles_list,
+            library_search,
+            library_import_profile,
             patch_add,
             patch_update_fixture,
             patch_set_groups,
