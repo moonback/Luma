@@ -15,6 +15,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const EXTENSION: &str = "lumashow";
 
 pub mod library;
+pub mod qxf;
 
 #[derive(Debug)]
 pub enum StoreError {
