@@ -363,6 +363,29 @@ mod tests {
     }
 
     #[test]
+    fn advanced_profile_metadata_roundtrips_in_show_database() {
+        let mut patch = sample();
+        let profile = &mut patch.profiles[0];
+        profile.modes[0].channels[0].ranges.push(luma_model::ChannelRange {
+            from: 0,
+            to: 15,
+            name: "Noir".into(),
+        });
+        profile.wheels.insert(
+            "color".into(),
+            vec![luma_model::WheelSlot {
+                name: "Rouge".into(),
+                color: Some(luma_model::Rgb::new(255, 0, 0)),
+                from: 16,
+                to: 31,
+            }],
+        );
+        let mut store = ShowStore::new("Profil avancé").unwrap();
+        store.save_patch(&patch).unwrap();
+        assert_eq!(store.load_patch().unwrap(), patch);
+    }
+
+    #[test]
     fn new_show_has_six_groups_and_no_fixture() {
         let s = ShowStore::new("Essai").unwrap();
         let p = s.load_patch().unwrap();
