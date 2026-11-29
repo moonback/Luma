@@ -80,19 +80,24 @@ impl FixtureLibrary {
             .filter(|s| !s.is_empty())
             .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
             .collect();
-        if terms.is_empty() || limit == 0 {
-            return Ok(vec![]);
-        }
-        let expression = terms.join(" AND ");
-        let mut st = self.conn.prepare(
-            "SELECT p.profile_json
-             FROM fixture_profiles_fts f
-             JOIN fixture_profiles p ON p.id = f.id
-             WHERE fixture_profiles_fts MATCH ?1
-             ORDER BY bm25(fixture_profiles_fts), p.manufacturer, p.model
-             LIMIT ?2"
-        )?;
-        let rows = st.query_map(params![expression, limit.min(500) as i64], |r| r.get::<_, String>(0))?;
+        if limit == 0 { return Ok(vec![]); }
+        let cap = limit.min(500) as i64;
+        let mut st = if terms.is_empty() {
+            self.conn.prepare("SELECT profile_json FROM fixture_profiles ORDER BY manufacturer, model LIMIT ?1")?
+        } else {
+            self.conn.prepare(
+                "SELECT p.profile_json FROM fixture_profiles_fts f
+                 JOIN fixture_profiles p ON p.id = f.id
+                 WHERE fixture_profiles_fts MATCH ?1
+                 ORDER BY bm25(fixture_profiles_fts), p.manufacturer, p.model LIMIT ?2"
+            )?
+        };
+        let rows = if terms.is_empty() {
+            st.query_map(params![cap], |r| r.get::<_, String>(0))?
+        } else {
+            let expression = terms.join(" AND ");
+            st.query_map(params![expression, cap], |r| r.get::<_, String>(0))?
+        };
         rows.map(|row| {
             let json = row?;
             serde_json::from_str(&json).map_err(StoreError::from)
@@ -143,6 +148,13 @@ mod tests {
         assert_eq!(library.len().unwrap(), 1);
         assert!(library.search("trichromie", 10).unwrap().iter().any(|p| p.id == profile.id));
         assert!(library.search("PAR RGB", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_query_lists_profiles() {
+        let mut library = FixtureLibrary::in_memory().unwrap();
+        for profile in builtin_profiles() { library.upsert_profile(&profile).unwrap(); }
+        assert_eq!(library.search("", 10).unwrap().len(), 4);
     }
 
     #[test]
