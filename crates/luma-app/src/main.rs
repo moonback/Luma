@@ -133,6 +133,14 @@ fn library_import_ofl(state: State<AppState>, json: String) -> Res<Profile> {
 }
 
 #[tauri::command]
+fn library_import_ofl_batch(state: State<AppState>, documents: Vec<String>) -> Res<Vec<Profile>> {
+    let profiles = documents.iter().map(|json| luma_store::ofl::parse_ofl(json)).collect::<Result<Vec<_>, _>>()?;
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    for profile in &profiles { library.upsert_profile(profile).map_err(|e| e.to_string())?; }
+    Ok(profiles)
+}
+
+#[tauri::command]
 fn patch_add(state: State<AppState>, req: AddFixtures) -> Res<PatchView> {
     lock(&state)?.add_fixtures(req)
 }
@@ -312,6 +320,7 @@ fn main() {
             library_import_profile,
             library_import_qxf,
             library_import_ofl,
+            library_import_ofl_batch,
             patch_add,
             patch_update_fixture,
             patch_set_groups,
