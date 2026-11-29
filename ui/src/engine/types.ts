@@ -104,6 +104,7 @@ export interface ShowInfo {
 }
 export interface AddFixtures {
   profile_id: string;
+  profile?: Profile | null;
   mode_name: string | null;
   count: number;
   universe: number;
