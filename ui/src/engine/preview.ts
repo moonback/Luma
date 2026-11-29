@@ -106,6 +106,7 @@ export function browserPreviewLink(): EngineLink {
       return profile;
     },
     libraryImportQxf: async () => { throw new Error(NOT_HERE); },
+    libraryImportOfl: async () => { throw new Error(NOT_HERE); },
     async patchAdd(req: AddFixtures) {
       record();
       const p = req.profile ?? PROFILES.find((x) => x.id === req.profile_id)!;
