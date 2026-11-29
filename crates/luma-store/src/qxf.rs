@@ -65,7 +65,7 @@ fn slug(value: &str) -> String {
 
 fn kind(value: &str) -> String {
     let s = value.to_ascii_lowercase();
-    if s.contains("moving") || s.contains("head") { "moving_head" }
+    let result = if s.contains("moving") || s.contains("head") { "moving_head" }
     else if s.contains("wash") { "wash" }
     else if s.contains("spot") { "spot" }
     else if s.contains("beam") { "beam" }
@@ -74,7 +74,8 @@ fn kind(value: &str) -> String {
     else if s.contains("strobe") { "strobe" }
     else if s.contains("laser") { "laser" }
     else if s.contains("dimmer") { "dimmer" }
-    else { "par" }.to_string()
+    else { "par" };
+    result.to_string()
 }
 
 /// Parse un fichier QXF et retourne un profil Luma. Les fichiers sans définition exploitable sont refusés.
