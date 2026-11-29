@@ -2146,6 +2146,7 @@ name = "luma-store"
 version = "0.1.0"
 dependencies = [
  "luma-model",
+ "quick-xml",
  "rusqlite",
  "serde_json",
  "tempfile",
