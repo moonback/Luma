@@ -31,7 +31,7 @@ fn number(value: Option<String>) -> u8 {
 }
 
 fn classify(name: &str, group: &str) -> Attr {
-    let n = name.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    let n = name.to_ascii_lowercase().replace(' ', "").replace('-', "").replace('_', "");
     let g = group.to_ascii_lowercase();
     if n.contains("panfine") { Attr::PanFine }
     else if n.contains("tiltfine") { Attr::TiltFine }
