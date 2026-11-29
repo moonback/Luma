@@ -126,9 +126,9 @@ mod tests {
         for profile in builtin_profiles() {
             library.upsert_profile(&profile).unwrap();
         }
-        let results = library.search("PAR RGB", 10).unwrap();
+        let results = library.search("Gradateur", 10).unwrap();
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "generic-rgb");
+        assert_eq!(results[0].id, "generic-dimmer");
         assert_eq!(library.get("generic-dimmer").unwrap().unwrap().model, "Gradateur");
         assert_eq!(library.len().unwrap(), 4);
     }
