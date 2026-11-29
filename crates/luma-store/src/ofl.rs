@@ -89,7 +89,7 @@ fn parse_wheels(v: &Value) -> BTreeMap<String, Vec<WheelSlot>> {
             let (from, to) = bounds.filter(|a| a.len() == 2)
                 .map(|a| (a[0].as_u64().unwrap_or(0).min(255) as u8, a[1].as_u64().unwrap_or(255).min(255) as u8))
                 .unwrap_or((0, 255));
-            let color = slot.get(" colors").or_else(|| slot.get("color")).and_then(Value::as_str).and_then(Rgb::parse);
+            let color = slot.get("color").and_then(Value::as_str).and_then(Rgb::parse);
             parsed.push(WheelSlot { name: slot_name.clone(), color, from, to });
         }
         if !parsed.is_empty() { wheels.insert(key.to_string(), parsed); }
