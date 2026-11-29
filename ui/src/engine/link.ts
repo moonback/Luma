@@ -19,6 +19,7 @@ export interface EngineLink {
   librarySearch(query: string, limit?: number): Promise<Profile[]>;
   libraryImportProfile(profile: Profile): Promise<Profile>;
   libraryImportQxf(xml: string): Promise<Profile>;
+  libraryImportOfl(json: string): Promise<Profile>;
   patchAdd(req: AddFixtures): Promise<PatchView>;
   patchUpdate(fixture: Fixture): Promise<PatchView>;
   patchSetGroups(fixtureId: string, groupIds: string[]): Promise<PatchView>;
@@ -76,6 +77,7 @@ async function tauriLink(): Promise<EngineLink> {
     librarySearch: (query, limit = 50) => invoke("library_search", { query, limit }),
     libraryImportProfile: (profile) => invoke("library_import_profile", { profile }),
     libraryImportQxf: (xml) => invoke("library_import_qxf", { xml }),
+    libraryImportOfl: (json) => invoke("library_import_ofl", { json }),
     patchAdd: (req) => invoke("patch_add", { req }),
     patchUpdate: (fixture) => invoke("patch_update_fixture", { fixture }),
     patchSetGroups: (fixtureId, groupIds) => invoke("patch_set_groups", { fixtureId, groupIds }),
