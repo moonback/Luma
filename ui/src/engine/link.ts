@@ -20,6 +20,8 @@ export interface EngineLink {
   patchUpdate(fixture: Fixture): Promise<PatchView>;
   patchSetGroups(fixtureId: string, groupIds: string[]): Promise<PatchView>;
   patchDelete(ids: string[]): Promise<PatchView>;
+  patchUndo(): Promise<PatchView>;
+  patchRedo(): Promise<PatchView>;
   outputState(): Promise<OutputState>;
   outputPorts(): Promise<PortInfo[]>;
   outputConnect(choice: OutputChoice): Promise<OutputState>;
@@ -72,6 +74,8 @@ async function tauriLink(): Promise<EngineLink> {
     patchUpdate: (fixture) => invoke("patch_update_fixture", { fixture }),
     patchSetGroups: (fixtureId, groupIds) => invoke("patch_set_groups", { fixtureId, groupIds }),
     patchDelete: (ids) => invoke("patch_delete", { ids }),
+    patchUndo: () => invoke("patch_undo"),
+    patchRedo: () => invoke("patch_redo"),
     outputState: () => invoke("output_state"),
     outputPorts: () => invoke("output_ports"),
     outputConnect: (choice) => invoke("output_connect", { choice }),
