@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
+import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot, WizardRow } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -36,7 +36,13 @@ export interface EngineLink {
   memoryDelete(page: number, col: number, row: number): Promise<Memory[]>;
   // Lot 7 : bibliothèque et patch
   pickFile(kind: "qxf" | "lumapatch"): Promise<string | null>;
-  pickPatchSavePath(suggested: string): Promise<string | null>;
+  pickExportPath(kind: "lumapatch" | "csv", suggested: string): Promise<string | null>;
+  profileSave(profile: Profile): Promise<Profile>;
+  profileDelete(id: string): Promise<void>;
+  patchWizard(rows: WizardRow[]): Promise<PatchView>;
+  patchDemo(): Promise<PatchView>;
+  patchMove(moves: [string, number, number][]): Promise<PatchView>;
+  patchExportCsv(path: string): Promise<void>;
   importQxf(path: string): Promise<Profile>;
   patchUndo(): Promise<PatchView>;
   patchRedo(): Promise<PatchView>;
@@ -62,6 +68,7 @@ const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
 const FILE_FILTERS = {
   qxf: [{ name: "Projecteur QLC+", extensions: ["qxf"] }],
   lumapatch: [{ name: "Patch Luma", extensions: ["lumapatch"] }],
+  csv: [{ name: "Tableau CSV", extensions: ["csv"] }],
 };
 
 async function tauriLink(): Promise<EngineLink> {
@@ -114,7 +121,13 @@ async function tauriLink(): Promise<EngineLink> {
       invoke("memory_update", { page, col, row, name: c.name ?? null, behavior: c.behavior ?? null, fadeMs: c.fadeMs ?? null }),
     memoryDelete: (page, col, row) => invoke("memory_delete", { page, col, row }),
     pickFile: async (kind) => (await dialog.open({ multiple: false, directory: false, filters: FILE_FILTERS[kind] })) as string | null,
-    pickPatchSavePath: async (suggested) => await dialog.save({ defaultPath: `${suggested}.lumapatch`, filters: FILE_FILTERS.lumapatch }),
+    pickExportPath: async (kind, suggested) => await dialog.save({ defaultPath: `${suggested}.${kind}`, filters: FILE_FILTERS[kind] }),
+    profileSave: (profile) => invoke("profile_save", { profile }),
+    profileDelete: (id) => invoke("profile_delete", { id }),
+    patchWizard: (rows) => invoke("patch_wizard", { rows }),
+    patchDemo: () => invoke("patch_demo"),
+    patchMove: (moves) => invoke("patch_move", { moves }),
+    patchExportCsv: (path) => invoke("patch_export_csv", { path }),
     importQxf: (path) => invoke("library_import_qxf", { path }),
     patchUndo: () => invoke("patch_undo"),
     patchRedo: () => invoke("patch_redo"),

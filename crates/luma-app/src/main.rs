@@ -10,7 +10,7 @@ use luma_model::{Effect, Fixture, MemBehavior, Memory, Position, Profile};
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
-use show::{AddFixtures, App, EffectsState, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo};
+use show::{AddFixtures, App, EffectsState, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo, WizardRow};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -175,6 +175,36 @@ fn library_import_qxf(state: State<AppState>, path: PathBuf) -> Res<Profile> {
         Err(e) => eprintln!("[luma] import .qxf refusé : {e}"),
     }
     r
+}
+
+#[tauri::command]
+fn profile_save(state: State<AppState>, profile: Profile) -> Res<Profile> {
+    lock(&state)?.save_profile(profile)
+}
+
+#[tauri::command]
+fn profile_delete(state: State<AppState>, id: String) -> Res<()> {
+    lock(&state)?.delete_profile(&id)
+}
+
+#[tauri::command]
+fn patch_wizard(state: State<AppState>, rows: Vec<WizardRow>) -> Res<PatchView> {
+    lock(&state)?.patch_wizard(&rows)
+}
+
+#[tauri::command]
+fn patch_demo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.demo_patch()
+}
+
+#[tauri::command]
+fn patch_move(state: State<AppState>, moves: Vec<(String, f32, f32)>) -> Res<PatchView> {
+    lock(&state)?.move_fixtures(&moves)
+}
+
+#[tauri::command]
+fn patch_export_csv(state: State<AppState>, path: PathBuf) -> Res<()> {
+    lock(&state)?.export_patch_csv(&path)
 }
 
 #[tauri::command]
@@ -370,6 +400,12 @@ fn main() {
             patch_export,
             patch_import,
             library_import_qxf,
+            profile_save,
+            profile_delete,
+            patch_wizard,
+            patch_demo,
+            patch_move,
+            patch_export_csv,
             effects_get,
             effect_save,
             effect_delete,

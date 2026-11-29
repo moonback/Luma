@@ -50,6 +50,9 @@ pub struct ChannelDef {
     /// shortcut: rangés dans le canal (colonne `modes`) et non dans `profiles.wheels` ; à déplacer si les gobos s'y ajoutent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<WheelSlot>,
+    /// Plage utile [bas, haut] des canaux d'intensité et de couleur : 0..=255 logique y est ramené.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[u8; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -515,7 +518,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 fn ch(attr: Attr, name: &str) -> ChannelDef {
-    ChannelDef { attr, name: name.into(), default: 0, slots: vec![] }
+    ChannelDef { attr, name: name.into(), default: 0, slots: vec![], range: None }
 }
 
 fn chd(attr: Attr, name: &str, default: u8) -> ChannelDef {

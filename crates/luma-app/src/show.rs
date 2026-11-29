@@ -89,6 +89,15 @@ pub struct EffectsState {
     pub slots: Vec<Option<String>>,
 }
 
+/// Une ligne de l'assistant de nouveau patch.
+#[derive(Deserialize, Clone, Debug)]
+pub struct WizardRow {
+    pub group_id: String,
+    pub profile_id: String,
+    pub mode_name: Option<String>,
+    pub count: u16,
+}
+
 /// Annuler / rétablir : on garde au plus ce nombre d'états du patch.
 const UNDO_DEPTH: usize = 100;
 
@@ -710,10 +719,16 @@ impl App {
     }
 
     pub fn add_fixtures(&mut self, req: AddFixtures) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        self.push_fixtures(&mut patch, &req)?;
+        self.commit(patch)
+    }
+
+    /// Ajoute `req.count` projecteurs au patch donné (sans l'enregistrer).
+    fn push_fixtures(&self, patch: &mut Patch, req: &AddFixtures) -> Result<(), String> {
         if !(1..=64).contains(&req.count) {
             return Err("nombre de projecteurs entre 1 et 64".into());
         }
-        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
         let profile = patch
             .profile(&req.profile_id)
             .cloned()
@@ -765,7 +780,117 @@ impl App {
             let g = patch.groups.iter_mut().find(|g| &g.id == gid).ok_or_else(|| format!("groupe inconnu : {gid}"))?;
             g.members.extend(ids);
         }
+        Ok(())
+    }
+
+    /// Assistant de nouveau patch : remplace tous les projecteurs par « N machines par groupe ».
+    /// Chaque ligne va dans le premier univers où elle tient. Annulable.
+    pub fn patch_wizard(&mut self, rows: &[WizardRow]) -> Result<PatchView, String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let patch = self.wizard_into(patch, rows)?;
         self.commit(patch)
+    }
+
+    fn wizard_into(&self, mut patch: Patch, rows: &[WizardRow]) -> Result<Patch, String> {
+        patch.fixtures.clear();
+        patch.profiles.clear();
+        patch.groups.iter_mut().for_each(|g| g.members.clear());
+        let rows: Vec<&WizardRow> = rows.iter().filter(|r| r.count > 0).collect();
+        if rows.is_empty() {
+            return Err("indiquez au moins un projecteur".into());
+        }
+        for r in rows {
+            let profile = self.library.find(&r.profile_id).ok_or_else(|| format!("profil inconnu : {}", r.profile_id))?;
+            let mode = match &r.mode_name {
+                Some(m) => profile.mode(m).ok_or_else(|| format!("mode inconnu : {m}"))?,
+                None => profile.modes.first().ok_or("profil sans mode")?,
+            };
+            let need = mode.channels.len() as u32 * r.count as u32;
+            let universe = (1..=luma_model::UNIVERSES)
+                .find(|&u| patch.next_free_address(u) as u32 + need - 1 <= 512)
+                .ok_or("le patch ne tient pas dans les 4 univers")?;
+            let req = AddFixtures {
+                profile_id: r.profile_id.clone(),
+                mode_name: Some(mode.name.clone()),
+                count: r.count,
+                universe,
+                address: None,
+                group_id: Some(r.group_id.clone()),
+                name: None,
+            };
+            self.push_fixtures(&mut patch, &req)?;
+        }
+        Ok(patch)
+    }
+
+    /// Patch de démonstration : un plateau type avec des profils génériques de Luma.
+    pub fn demo_patch(&mut self) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        if !patch.groups.iter().any(|g| g.id == "grp-G") {
+            if patch.groups.iter().any(|g| g.code == "G") {
+                return Err("le code G est déjà pris par un autre groupe".into());
+            }
+            let sort_order = patch.groups.iter().map(|g| g.sort_order).max().unwrap_or(-1) + 1;
+            patch.groups.push(Group { id: "grp-G".into(), code: "G".into(), name: "Lyres".into(), sort_order, max_level: 100, members: vec![] });
+        }
+        let row = |g: &str, p: &str, count| WizardRow { group_id: g.into(), profile_id: p.into(), mode_name: None, count };
+        let rows = [
+            row("grp-A", "generic-drgb", 6),
+            row("grp-B", "generic-rgbw", 4),
+            row("grp-C", "generic-rgbw", 4),
+            row("grp-D", "generic-dimmer", 2),
+            row("grp-G", "generic-mover", 4),
+        ];
+        let patch = self.wizard_into(patch, &rows)?;
+        self.commit(patch)
+    }
+
+    /// Déplace plusieurs projecteurs sur le plan en une seule modification annulable.
+    pub fn move_fixtures(&mut self, moves: &[(String, f32, f32)]) -> Result<PatchView, String> {
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        for (id, x, y) in moves {
+            if !(x.is_finite() && y.is_finite()) {
+                return Err("position invalide".into());
+            }
+            let f = patch.fixtures.iter_mut().find(|f| &f.id == id).ok_or("projecteur inconnu")?;
+            f.pos2d_x = x.clamp(0.0, 1.0);
+            f.pos2d_y = y.clamp(0.0, 1.0);
+        }
+        self.commit(patch)
+    }
+
+    /// Liste du patch en CSV (séparateur « ; », UTF-8 avec BOM : s'ouvre tel quel dans Excel en français).
+    pub fn export_patch_csv(&self, path: &Path) -> Result<(), String> {
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let mut out = String::from("\u{feff}Nom;Fabricant;Modèle;Mode;Univers;Adresse;Dernier canal;Canaux;Groupes\r\n");
+        for f in &patch.fixtures {
+            let p = patch.profile(&f.profile_id);
+            let groups: Vec<&str> = patch.groups.iter().filter(|g| g.members.contains(&f.id)).map(|g| g.code.as_str()).collect();
+            out += &format!(
+                "{};{};{};{};{};{};{};{};{}\r\n",
+                q(&f.name),
+                q(p.map_or("", |p| &p.manufacturer)),
+                q(p.map_or("", |p| &p.model)),
+                q(&f.mode_name),
+                f.universe,
+                f.address,
+                f.address + f.footprint - 1,
+                f.footprint,
+                q(&groups.join(" "))
+            );
+        }
+        let tmp = path.with_extension("csv.tmp");
+        std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn save_profile(&mut self, p: Profile) -> Result<Profile, String> {
+        self.library.save_user(p)
+    }
+
+    pub fn delete_profile(&mut self, id: &str) -> Result<(), String> {
+        self.library.remove(id)
     }
 
     /// Met à jour nom, univers, adresse, mode et position d'un projecteur.
@@ -826,6 +951,8 @@ fn group_row(group_id: Option<&str>) -> f32 {
         Some("grp-D") => 0.35,
         Some("grp-E") => 0.5,
         Some("grp-F") => 0.65,
+        Some("grp-G") => 0.25,
+        Some("grp-H") => 0.75,
         _ => 0.5,
     }
 }
@@ -1193,6 +1320,50 @@ mod tests {
         assert_eq!(app.undo().unwrap().patch.fixtures.len(), 1);
         std::fs::write(&file, br#"{"format":"autre"}"#).unwrap();
         assert!(app.import_patch(&file).unwrap_err().contains("pas un patch"));
+    }
+
+    #[test]
+    fn wizard_and_demo_replace_fixtures_spill_universes_and_undo() {
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 2, "grp-B");
+        // 64 lyres × 8 canaux remplissent l'univers 1 : la 2e ligne passe à l'univers 2.
+        let rows = [
+            WizardRow { group_id: "grp-A".into(), profile_id: "generic-mover".into(), mode_name: None, count: 64 },
+            WizardRow { group_id: "grp-C".into(), profile_id: "generic-drgb".into(), mode_name: None, count: 64 },
+            WizardRow { group_id: "grp-D".into(), profile_id: "generic-dimmer".into(), mode_name: None, count: 0 },
+        ];
+        let v = app.patch_wizard(&rows).unwrap();
+        assert_eq!(v.patch.fixtures.len(), 128, "les projecteurs précédents sont remplacés");
+        assert_eq!(v.patch.fixtures.iter().filter(|f| f.universe == 2).count(), 64);
+        assert!(v.patch.groups.iter().find(|g| g.id == "grp-B").unwrap().members.is_empty());
+        assert_eq!(app.undo().unwrap().patch.fixtures.len(), 2);
+        assert!(app.patch_wizard(&rows[2..]).is_err(), "aucun projecteur");
+
+        let v = app.demo_patch().unwrap();
+        assert_eq!(v.patch.fixtures.len(), 20);
+        assert_eq!(v.patch.groups.iter().find(|g| g.code == "G").unwrap().members.len(), 4);
+        assert!(v.overlaps.is_empty());
+        assert!(app.demo_patch().is_ok(), "relancer la démo ne duplique pas le groupe G");
+    }
+
+    #[test]
+    fn move_many_is_one_undo_step_and_csv_lists_the_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::start(None).unwrap();
+        let v = add(&mut app, 3, "grp-A");
+        let moves: Vec<(String, f32, f32)> = v.patch.fixtures.iter().map(|f| (f.id.clone(), 0.5, 2.0)).collect();
+        let v = app.move_fixtures(&moves).unwrap();
+        assert!(v.patch.fixtures.iter().all(|f| f.pos2d_x == 0.5 && f.pos2d_y == 1.0), "bornées au plan");
+        assert!(app.undo().unwrap().patch.fixtures.iter().all(|f| f.pos2d_x != 0.5));
+        assert!(app.move_fixtures(&[("inconnu".into(), 0.1, 0.1)]).is_err());
+
+        let file = dir.path().join("patch.csv");
+        app.export_patch_csv(&file).unwrap();
+        let csv = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[0].starts_with("\u{feff}Nom;Fabricant;Modèle"));
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1], "\"PAR face 1\";\"Générique\";\"PAR RGB\";\"3 canaux\";1;1;3;3;\"A\"");
     }
 
     // ---------- Lot 8 : effets et lyres ----------

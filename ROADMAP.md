@@ -6,8 +6,8 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 
 | | faites | partielles | à faire |
 | --- | --- | --- | --- |
-| Fonctionnalités **indispensables** (79) | 21 | 29 | 29 |
-| Toutes fonctionnalités (174 hors périmètre exclu) | 25 | 38 | 111 |
+| Fonctionnalités **indispensables** (79) | 24 | 28 | 27 |
+| Toutes fonctionnalités (174 hors périmètre exclu) | 30 | 38 | 106 |
 
 **Règles qui valent pour chaque lot** :
 - Le moteur est testé avant l'interface (TDD sur les règles de fusion).
@@ -38,6 +38,7 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | 4. Sécurité du travail | sauvegarde automatique, récupération après plantage, confirmation à la fermeture | 29/11/2026 |
 | 5. Mémoires | REC, mémoires partielles, interrupteur, flash, flash solo, fondus, fader et mute de colonne | 29/11/2026 |
 | 7. Bibliothèque et patch (1re partie) | « Mes projecteurs », import QLC+ `.qxf`, multi-modes, 16 bits, roue de couleurs, réglages lyre, annuler/rétablir, multi-sélection, dupliquer, groupes G/H, export/import `.lumapatch` | 29/11/2026 |
+| 7. Bibliothèque et patch (2e partie) | éditeur de profil manuel, plage utile, RGBA, tri, assistant de nouveau patch, patch de démonstration, export CSV, plan 2D multi-sélection (rectangle, Ctrl+A, flèches), alignement et répartition | 29/11/2026 |
 | 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
 
 ---
@@ -68,7 +69,16 @@ C'est la condition pour piloter de vrais parcs (lyres, barres LED, stroboscopes)
 
 **Livré le 29/11/2026** : bibliothèque « Mes projecteurs » (`%APPDATA%\Luma\library`) avec recherche et filtre fabricant, import QLC+ `.qxf` (deux formes du format), multi-modes, pan/tilt 16 bits, roue de couleurs indexée, valeurs par défaut (pan/tilt au centre, obturateur ouvert), réglages lyre (inversions, swap, limites), annuler/rétablir (Ctrl+Z / Ctrl+Y), filtre de la liste, multi-sélection (renommer en série, dupliquer, retirer), groupes G et H, export/import `.lumapatch`.
 
-**Reste à faire** (détail ci-dessous) : OFL et QLC+ embarqués dans `library.db` + FTS5 ; import OFL JSON, grandMA, GDTF ; éditeur de profil manuel ; RGBA/UV, calibration des roues, plage utile et bande strobe ; tri par colonne ; assistant et patch de démonstration ; familles et groupes de sélection ; CSV/XLSX, plan de feu PDF ; sélection et panneau projecteur du plan 2D ; essai de l'import sur de vrais fichiers de la bibliothèque QLC+.
+**2e partie livrée le 29/11/2026** : éditeur de profil manuel (modes, canaux typés, valeur par défaut, plage utile ; copie modifiable des profils existants), conversion RGBA, tri de la liste, assistant de nouveau patch, patch de démonstration, export CSV, plan 2D (clic, Ctrl+clic, rectangle, Ctrl+A, flèches), alignement et répartition en une étape annulable.
+
+**Reste à faire** (détail ci-dessous) :
+- OFL et QLC+ embarqués dans `library.db` + FTS5 : demande de télécharger et redistribuer des milliers de fichiers tiers, à faire avec votre accord ;
+- import OFL JSON, grandMA, GDTF ;
+- UV, calibration des roues, bande strobe ;
+- familles et groupes de sélection ;
+- XLSX natif, plan de feu PDF ;
+- panneau projecteur du plan 2D (couleur, dimmer, strobe, roue, gobo) : il demande un « programmeur » par projecteur dans le moteur ;
+- essai de l'import sur de vrais fichiers de la bibliothèque QLC+.
 
 - **Bibliothèque** :
   - Open Fixture Library (CC0) et définitions QLC+ (Apache-2.0) converties à la compilation dans `library.db` ;
@@ -197,7 +207,8 @@ Elles viennent de [`replica/architecture.md`](replica/architecture.md) § 12.
 | --- | --- | --- |
 | Aiguillage Art-Net stocké par machine | il devrait suivre le show (table `output_routes`) | lot 9 |
 | Disposition de la surface fixe | rôle des colonnes non éditable ; G et H restent hors surface en attendant | 2e partie du lot 8 |
-| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta). Reporté : le lot 7 n'en a pas eu besoin | 2e partie du lot 7 |
+| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta). Reporté deux fois : les deux parties du lot 7 n'en ont pas eu besoin | avant le lot 14 (API publique) |
+| Proportion d'ambre fixe (2 R : 1 V) | à calibrer par profil si un ambre réel s'en écarte | lot 6 (essai matériel) |
 | Aperçu navigateur qui recopie les effets d'usine (noms seulement) | il ne simule pas la couche 6 ; la vérité reste le moteur Rust | quand l'aperçu gênera |
 | Annuler/rétablir par copie du patch entier | simple et sûr ; à remplacer par des `EditOp` si les patchs dépassent quelques centaines de machines | si besoin |
 | TAP daté au tick (25 ms) | moyenne sur 4 intervalles ; passer un horodatage dans la commande si l'écart s'entend | si besoin |

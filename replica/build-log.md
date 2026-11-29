@@ -128,3 +128,16 @@
   - aucune des nouvelles commandes n'a été cliquée dans la fenêtre Tauri (effets, positions, annuler/rétablir, groupes, import `.qxf`, export/import `.lumapatch`) : leur logique est couverte par les tests `luma-app`, l'interface par l'aperçu navigateur, mais le passage IPC réel reste à essayer.
 - **Écart avec `architecture.md`** : « Mes projecteurs » est un JSON par profil dans `%APPDATA%\Luma\library\`, pas encore `user-library.db`.
 - **Fonctionnalités indispensables** (79) : 21 faites, 29 partielles, 29 à faire (16 bits et réglages lyre restent partiels tant qu'aucune lyre réelle n'a été essayée).
+
+## 2026-11-29 : lot 7, deuxième partie (profils, assistant, plan 2D)
+
+- **Moteur** : conversion RGBA (l'ambre prend ce qu'il peut du rouge et du vert après le blanc) et plage utile par canal (intensité et couleur seulement).
+- **Bibliothèque** : éditeur de profil manuel ; un profil générique ou importé se copie dans « Mes projecteurs » pour être modifié ; suppression des profils importés ou faits main. Les shows gardent leur copie.
+- **Patch** : tri par nom, modèle et adresse ; assistant de nouveau patch (nombre et modèle par groupe, univers choisi automatiquement) ; patch de démonstration (20 projecteurs, dont 4 lyres en G) ; export CSV ; déplacements multiples en une seule étape d'annulation.
+- **Plan 2D** : clic, Ctrl/Maj+clic, rectangle, Ctrl+A, flèches (Maj ×5), Échap ; aligner en ligne ou en colonne, répartir.
+- **Défaut corrigé** : l'en-tête collant du tableau passait au-dessus des dialogues (z-index manquant, aussi sur le dialogue de confirmation).
+- **Tests** : 113 tests Rust, 0 échec ; clippy sans nouvel avertissement ; `pnpm --dir ui build` sans erreur ; application de bureau lancée, journal sans erreur.
+- **Vérifié dans l'aperçu à 1280×720** : démo, Ctrl+A, rectangle, flèches et répartition sur le plan, éditeur de profil (copie + plage utile), assistant. Captures : `clone-screens/S09-patch-demo-lot7b.jpg`, `S10-editeur-profil-lot7b.jpg`, `S09-assistant-patch-lot7b.jpg`.
+- **Non vérifié** : les nouvelles commandes n'ont pas été cliquées dans la fenêtre Tauri (logique couverte par les tests `luma-app`) ; l'historique d'annulation n'est pas simulé par l'aperçu navigateur.
+- **Non fait** (voir `ROADMAP.md`) : OFL/QLC+ embarqués (téléchargement de fichiers tiers à valider), imports OFL/grandMA/GDTF, UV, calibration des roues, bande strobe, familles, XLSX/PDF, panneau projecteur.
+- **Fonctionnalités indispensables** (79) : 24 faites, 28 partielles, 27 à faire.

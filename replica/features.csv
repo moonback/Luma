@@ -22,15 +22,15 @@ Import fixture QLC+ .qxf,fixtures,must,yes,partial,"formes Preset= et <Group Byt
 Import fixture Open Fixture Library (JSON),fixtures,should,no,no,ajout propre au clone
 Import fixture XML GrandMA (FixtureShare),fixtures,could,yes,no,
 Import fixture GDTF,fixtures,could,yes,no,
-Éditeur de fixture manuel (canaux typés),fixtures,must,yes,no,
+Éditeur de fixture manuel (canaux typés),fixtures,must,yes,yes,"« Mes projecteurs » : modes, canaux typés, ordre, valeur par défaut, plage utile ; copie modifiable des profils génériques ou importés ; testé app"
 Création de fixture assistée par LLM (prompt à copier / réponse à coller),fixtures,could,yes,no,pas d'IA embarquée: simple échange de texte
 Export de fixture,fixtures,could,yes,no,
-Conversion couleur RGB vers RGBW/RGBA/UV/roue indexée,fixtures,must,yes,partial,"RGB, Dimmer+RGB, RGBW, roue indexée (créneau le plus proche) ; pas RGBA/UV ni calibration"
+Conversion couleur RGB vers RGBW/RGBA/UV/roue indexée,fixtures,must,yes,partial,"RGB, Dimmer+RGB, RGBW, RGBA (ambre tiré du rouge et du vert), roue indexée ; pas UV ni calibration des roues"
 Canaux 16 bits (pan/tilt fine),fixtures,must,yes,partial,"pan/tilt grossier + fin, testé moteur ; pas d'essai sur lyre réelle (lot 6)"
-Plage utile par canal / bande strobe / valeur par défaut,fixtures,should,yes,partial,"valeurs par défaut par canal (pan/tilt au centre, obturateur ouvert) ; pas de plage utile ni bande strobe"
+Plage utile par canal / bande strobe / valeur par défaut,fixtures,should,yes,partial,"plage utile des canaux d'intensité et de couleur, valeurs par défaut ; pas de bande strobe"
 Calibration roue de couleurs et gobos (copier vers autres machines),fixtures,should,yes,no,
 Disposition pixels barres/matrices (lignes / colonnes / serpentin),fixtures,could,yes,no,
-Fenêtre Patch : liste triable/filtrable + fiche appareil,patch,must,yes,partial,"filtre texte, fiche lyre ; pas de tri par colonne"
+Fenêtre Patch : liste triable/filtrable + fiche appareil,patch,must,yes,partial,"tri par nom, modèle, adresse ; filtre texte ; fiche limitée aux réglages lyre"
 Ajout depuis bibliothèque avec quantité et nom,patch,must,yes,yes,"bibliothèque (génériques + importés), mode, quantité, nom, groupe"
 Adressage automatique (1 / 11 / 21... et par groupe),patch,must,yes,partial,"première adresse libre de l'univers, adresses enchaînées ; pas de pas fixe ni ⚡ Auto Adresse global"
 Détection des chevauchements d'adresses,patch,must,yes,yes,"alerte (pas refus), machines identiques ignorées ; testé modèle + vue SQL + UI"
@@ -38,20 +38,20 @@ Univers par appareil (1-4),patch,must,yes,yes,validé moteur + base
 Multi-sélection : renommer en série / groupe / remplacer / supprimer / localiser,patch,should,yes,partial,"renommer en série, dupliquer, retirer ; pas remplacer/localiser"
 Dupliquer une machine en N copies,patch,should,yes,partial,"duplique la sélection (1 copie chacune, à la suite dans l'univers, mêmes groupes)"
 Affichage dipswitch de l'adresse,patch,could,yes,no,
-Assistant nouveau patch (nombre par position),patch,should,yes,no,
-Patch par défaut de démonstration,patch,should,yes,no,
+Assistant nouveau patch (nombre par position),patch,should,yes,yes,"nombre et modèle par groupe, univers choisi automatiquement, annulable ; testé app"
+Patch par défaut de démonstration,patch,should,yes,yes,"20 projecteurs génériques (face, latéraux, contre, douche, 4 lyres en G), annulable"
 Annuler / rétablir dans le patch,patch,must,yes,yes,"Ctrl+Z / Ctrl+Y, 100 états, remis à zéro à l'ouverture d'un show ; testé app"
 Avertissement modifications non enregistrées,patch,must,yes,partial,indicateur « non enregistré » + confirmation avant Nouveau/Ouvrir ; pas encore à la fermeture de la fenêtre
 Import patch CSV / TSV / XLSX,patch,could,yes,no,
 Import patch QLC+ .qxw,patch,could,yes,no,
 Export / import du patch (format propre),patch,should,yes,yes,"fichier .lumapatch (JSON versionné), import annulable ; testé app"
-Export du patch en Excel et du plan de feu en PDF,patch,could,yes,no,
+Export du patch en Excel et du plan de feu en PDF,patch,could,yes,partial,"export CSV (« ; », UTF-8 avec BOM, s'ouvre dans Excel) ; pas de XLSX natif ni de plan de feu PDF"
 Réglages lyre : limites pan/tilt / débattement / inversions / swap,patch,must,yes,partial,"inversions, swap, limites pan/tilt en % ; appliqués après la fusion ; testé modèle + moteur ; pas d'essai sur lyre réelle (lot 6)"
 6 groupes de base (Face / Latéraux / Contre / Douches 1-3) + G/H + familles,groups,must,yes,partial,"A–F + G/H (ajout, renommage, suppression de G/H) ; G/H hors surface tant que la disposition n'est pas éditable ; pas de familles"
 Groupes de sélection rapide (créer / renommer / réordonner),groups,should,yes,no,
 Plan de feu 2D : projecteurs colorés en temps réel,stage-2d,must,yes,yes,"canvas alimenté par l'instantané moteur (couleur × intensité, halo)"
-Placement / alignement / répartition sur le plan,stage-2d,must,yes,partial,"glisser-déposer dans l'écran Patch, placement auto par rangée ; pas d'alignement/répartition"
-Sélection clic / rectangle / Ctrl+A / flèches,stage-2d,must,yes,no,
+Placement / alignement / répartition sur le plan,stage-2d,must,yes,yes,"glisser la sélection, aligner en ligne ou en colonne, répartir ; une seule étape d'annulation"
+Sélection clic / rectangle / Ctrl+A / flèches,stage-2d,must,yes,yes,"clic, Ctrl/Maj+clic, rectangle, Ctrl+A, flèches (Maj ×5), Échap"
 Panneau projecteur : couleur / dim / strobe / roue / gobo / prisme / canaux spéciaux,stage-2d,must,yes,no,
 Vue curseurs bruts par canal,stage-2d,should,yes,no,
 Effets barre/matrice (chenillard / onde / arc-en-ciel / scintillement),stage-2d,could,yes,no,

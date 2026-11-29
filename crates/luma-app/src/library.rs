@@ -26,8 +26,14 @@ pub fn check_profile(p: &Profile) -> Result<(), String> {
         return Err(format!("« {} » n'a aucun mode", p.model));
     }
     for m in &p.modes {
+        if m.name.trim().is_empty() {
+            return Err(format!("« {} » : un mode n'a pas de nom", p.model));
+        }
         if m.channels.is_empty() || m.channels.len() > 512 {
             return Err(format!("« {} », mode « {} » : de 1 à 512 canaux", p.model, m.name));
+        }
+        if m.channels.iter().any(|c| c.range.is_some_and(|[lo, hi]| lo >= hi)) {
+            return Err(format!("« {} », mode « {} » : plage utile invalide (bas < haut)", p.model, m.name));
         }
     }
     let mut names: Vec<&str> = p.modes.iter().map(|m| m.name.as_str()).collect();
@@ -88,6 +94,35 @@ impl Library {
         self.user.push(p);
         sort(&mut self.user);
         Ok(())
+    }
+
+    /// Retire un profil de « Mes projecteurs ». Les shows qui l'utilisent gardent leur copie.
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        if !self.user.iter().any(|p| p.id == id) {
+            return Err("seuls les profils de « Mes projecteurs » se suppriment".into());
+        }
+        if let Some(d) = &self.dir {
+            let file = d.join(format!("{id}.json"));
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+            }
+        }
+        self.user.retain(|p| p.id != id);
+        Ok(())
+    }
+
+    /// Profil créé ou modifié à la main : id dérivé du fabricant et du modèle s'il est neuf.
+    pub fn save_user(&mut self, mut p: Profile) -> Result<Profile, String> {
+        p.manufacturer = p.manufacturer.trim().to_string();
+        p.model = p.model.trim().to_string();
+        if p.id.is_empty() {
+            p.id = format!("user-{}-{}", slug(&p.manufacturer), slug(&p.model));
+        }
+        if p.source.is_empty() {
+            p.source = "user".into();
+        }
+        self.add(p.clone())?;
+        Ok(p)
     }
 
     pub fn import_qxf(&mut self, path: &Path) -> Result<Profile, String> {
@@ -224,7 +259,7 @@ pub fn parse_qxf(xml: &str) -> Result<Profile, String> {
                 _ => 0,
             },
         };
-        channels.push(ChannelDef { attr, name, default, slots });
+        channels.push(ChannelDef { attr, name, default, slots, range: None });
     }
 
     let mut modes = Vec::new();
@@ -369,5 +404,32 @@ mod tests {
         let mut generic = back.find("generic-rgb").unwrap();
         generic.model = "X".into();
         assert!(Library::open(None).add(generic).is_err(), "les génériques sont protégés");
+    }
+
+    #[test]
+    fn hand_made_profile_is_saved_edited_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(Some(dir.path().to_path_buf()));
+        let ch = |attr, range| ChannelDef { attr, name: "c".into(), default: 0, slots: vec![], range };
+        let mut p = Profile {
+            id: String::new(),
+            manufacturer: " Atelier ".into(),
+            model: "Barre 4".into(),
+            kind: "bar".into(),
+            modes: vec![Mode { name: "3 can.".into(), channels: vec![ch(Attr::Red, None), ch(Attr::Green, None), ch(Attr::Blue, None)] }],
+            source: String::new(),
+            source_license: None,
+        };
+        let saved = lib.save_user(p.clone()).unwrap();
+        assert_eq!((saved.id.as_str(), saved.source.as_str(), saved.manufacturer.as_str()), ("user-atelier-barre-4", "user", "Atelier"));
+        p.id = saved.id.clone();
+        p.modes[0].channels[0].range = Some([200, 100]);
+        assert!(lib.save_user(p.clone()).unwrap_err().contains("plage utile"));
+        p.modes[0].channels[0].range = Some([10, 250]);
+        lib.save_user(p).unwrap();
+        assert_eq!(Library::open(Some(dir.path().to_path_buf())).find(&saved.id).unwrap().modes[0].channels[0].range, Some([10, 250]));
+        lib.remove(&saved.id).unwrap();
+        assert!(Library::open(Some(dir.path().to_path_buf())).find(&saved.id).is_none());
+        assert!(lib.remove("generic-rgb").is_err());
     }
 }

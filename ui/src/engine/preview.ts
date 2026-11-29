@@ -34,7 +34,7 @@ const DEFAULT_ARTNET: ArtNetConfig = {
 };
 
 const GROUPS: [string, string][] = [["A", "Face"], ["B", "Latéraux"], ["C", "Contre"], ["D", "Douche 1"], ["E", "Douche 2"], ["F", "Douche 3"]];
-const ROW_Y: Record<string, number> = { "grp-A": 0.85, "grp-B": 0.55, "grp-C": 0.15, "grp-D": 0.35, "grp-E": 0.5, "grp-F": 0.65 };
+const ROW_Y: Record<string, number> = { "grp-A": 0.85, "grp-B": 0.55, "grp-C": 0.15, "grp-D": 0.35, "grp-E": 0.5, "grp-F": 0.65, "grp-G": 0.25, "grp-H": 0.75 };
 
 export function browserPreviewLink(): EngineLink {
   let patch: Patch = {
@@ -179,7 +179,35 @@ export function browserPreviewLink(): EngineLink {
       return view();
     },
     pickFile: async () => null,
-    pickPatchSavePath: async () => null,
+    pickExportPath: async () => null,
+    async profileSave(p) {
+      const saved = { ...p, id: p.id || `user-${p.manufacturer}-${p.model}`.toLowerCase().replace(/[^a-z0-9]+/g, "-"), source: "user" };
+      const i = PROFILES.findIndex((x) => x.id === saved.id);
+      if (i >= 0) PROFILES[i] = saved;
+      else PROFILES.push(saved);
+      return saved;
+    },
+    async profileDelete(id) {
+      const i = PROFILES.findIndex((x) => x.id === id && x.source === "user");
+      if (i >= 0) PROFILES.splice(i, 1);
+    },
+    async patchWizard(rows) {
+      patch.fixtures = [];
+      patch.profiles = [];
+      patch.groups.forEach((g) => (g.members = []));
+      for (const r of rows.filter((x) => x.count > 0)) await this.patchAdd({ profile_id: r.profile_id, mode_name: null, count: r.count, universe: 1, address: null, group_id: r.group_id, name: null });
+      return view();
+    },
+    async patchDemo() {
+      if (!patch.groups.some((g) => g.id === "grp-G")) patch.groups.push({ id: "grp-G", code: "G", name: "Lyres", sort_order: 6, max_level: 100, members: [] });
+      const row = (group_id: string, profile_id: string, count: number) => ({ group_id, profile_id, mode_name: null, count });
+      return this.patchWizard([row("grp-A", "generic-drgb", 6), row("grp-B", "generic-rgbw", 4), row("grp-C", "generic-rgbw", 4), row("grp-D", "generic-dimmer", 2), row("grp-G", "generic-mover", 4)]);
+    },
+    async patchMove(moves) {
+      for (const [id, x, y] of moves) Object.assign(patch.fixtures.find((f) => f.id === id)!, { pos2d_x: x, pos2d_y: y });
+      return view();
+    },
+    patchExportCsv: async () => { throw new Error(NOT_HERE); },
     importQxf: async () => { throw new Error(NOT_HERE); },
     patchUndo: async () => { throw new Error(NOT_HERE); },
     patchRedo: async () => { throw new Error(NOT_HERE); },

@@ -1,12 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
-import { Copy, Download, FileUp, Plus, Redo2, Trash2, TriangleAlert, Undo2, Upload } from "lucide-react";
+import { Copy, Download, FileUp, Pencil, Plus, Redo2, Trash2, TriangleAlert, Undo2, Upload } from "lucide-react";
 import { Button, IconButton, Toggle } from "../components/Button";
 import { NumberField, Select } from "../components/Controls";
+import { FormDialog } from "../components/Overlays";
 import type { EngineLink } from "../engine/link";
-import type { Fixture, FixtureSettings, PatchView as PV, Profile, Snapshot } from "../engine/types";
+import type { Fixture, FixtureSettings, PatchView as PV, Profile, Snapshot, WizardRow } from "../engine/types";
 import { globalShortcutsAllowed } from "../lib/shortcuts";
 import { moverIds } from "./FxPanel";
-import { Plan2D } from "./Plan2D";
+import { Plan2D, type Move } from "./Plan2D";
+import { ProfileEditor } from "./ProfileEditor";
+
+type SortKey = "order" | "name" | "model" | "address";
+const NEW_PROFILE: Profile = {
+  id: "", manufacturer: "", model: "", kind: "par", source: "user", source_license: null,
+  modes: [{ name: "3 canaux", channels: [{ attr: "red", name: "Rouge", default: 0 }, { attr: "green", name: "Vert", default: 0 }, { attr: "blue", name: "Bleu", default: 0 }] }],
+};
 
 type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
 
@@ -27,6 +35,9 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   const [name, setName] = useState("");
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "order", desc: false });
+  const [editing, setEditing] = useState<Profile | null>(null);
+  const [wizard, setWizard] = useState<WizardRow[] | null>(null);
 
   useEffect(() => {
     void link.profiles().then(setProfiles);
@@ -43,7 +54,53 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   const movers = new Set(moverIds(patch));
   const groupsOf = (id: string) => patch.groups.filter((g) => g.members.includes(id)).map((g) => g.id);
   const fq = filter.trim().toLowerCase();
-  const shown = patch.fixtures.filter((f) => !fq || `${f.name} ${patch.profiles.find((p) => p.id === f.profile_id)?.model ?? ""}`.toLowerCase().includes(fq));
+  const modelOf = (f: Fixture) => patch.profiles.find((p) => p.id === f.profile_id)?.model ?? "";
+  const shown = patch.fixtures
+    .filter((f) => !fq || `${f.name} ${modelOf(f)}`.toLowerCase().includes(fq))
+    .sort((a, b) => {
+      const c =
+        sort.key === "name" ? a.name.localeCompare(b.name, "fr", { numeric: true })
+        : sort.key === "model" ? modelOf(a).localeCompare(modelOf(b), "fr") || a.patch_order - b.patch_order
+        : sort.key === "address" ? a.universe - b.universe || a.address - b.address
+        : a.patch_order - b.patch_order;
+      return sort.desc ? -c : c;
+    });
+  const sortBy = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key && !s.desc }));
+  const ariaSort = (key: SortKey) => (sort.key === key ? (sort.desc ? "descending" : "ascending") : "none");
+  const th = (k: SortKey, text: string) => (
+    <th className="px-2 py-2 font-semibold" aria-sort={ariaSort(k)}>
+      <button type="button" onClick={() => sortBy(k)} className="uppercase hover:text-text">
+        {text} <span aria-hidden>{sort.key === k ? (sort.desc ? "▼" : "▲") : ""}</span>
+      </button>
+    </th>
+  );
+  const sel = patch.fixtures.filter((f) => selected.includes(f.id));
+  const move = async (moves: Move[]) => {
+    if (moves.length) apply(await run(link.patchMove(moves)));
+  };
+  /** Aligner (même x ou même y) ou répartir à intervalles réguliers entre les extrêmes. */
+  const arrange = (axis: "x" | "y", mode: "align" | "spread") => {
+    const k = axis === "x" ? "pos2d_x" : "pos2d_y";
+    const vals = sel.map((f) => f[k]);
+    const sorted = [...sel].sort((a, b) => a[k] - b[k]);
+    const lo = Math.min(...vals), hi = Math.max(...vals), mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+    void move(
+      sorted.map((f, i) => {
+        const v = mode === "align" ? mean : lo + ((hi - lo) * i) / Math.max(1, sorted.length - 1);
+        return axis === "x" ? [f.id, v, f.pos2d_y] : [f.id, f.pos2d_x, v];
+      }),
+    );
+  };
+  const saveProfile = async (p: Profile) => {
+    const saved = await run(link.profileSave(p), "Profil enregistré dans « Mes projecteurs »");
+    if (!saved) return;
+    setEditing(null);
+    setProfiles(await link.profiles());
+    setMaker("");
+    setSearch("");
+    setProfileId(saved.id);
+    setModeName(saved.modes[0].name);
+  };
   const one = selected.length === 1 ? patch.fixtures.find((f) => f.id === selected[0]) : undefined;
 
   const apply = (v: PV | undefined) => {
@@ -171,6 +228,35 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
           <Button type="button" variant="ghost" icon={<FileUp size={14} />} onClick={() => void importQxf()} title="Ajoute une définition QLC+ (.qxf) à « Mes projecteurs »">
             Importer .qxf
           </Button>
+          <Button type="button" variant="ghost" icon={<Plus size={14} />} onClick={() => setEditing(structuredClone(NEW_PROFILE))}>
+            Nouveau profil
+          </Button>
+          {profile && (
+            <Button
+              type="button"
+              variant="ghost"
+              icon={<Pencil size={14} />}
+              title={profile.source === "user" && profile.id.startsWith("user-") ? undefined : "Crée une copie modifiable dans « Mes projecteurs »"}
+              onClick={() =>
+                setEditing(profile.id.startsWith("user-") ? structuredClone(profile) : { ...structuredClone(profile), id: "", source: "user", source_license: null, model: `${profile.model} (copie)` })
+              }
+            >
+              {profile.id.startsWith("user-") ? "Modifier le profil" : "Copier le profil"}
+            </Button>
+          )}
+          {profile && !profile.id.startsWith("generic-") && (
+            <IconButton
+              label={`Retirer ${profile.model} de « Mes projecteurs »`}
+              icon={<Trash2 size={14} />}
+              onClick={async () => {
+                if (!confirm(`Retirer « ${profile.model} » de « Mes projecteurs » ? Les shows qui l'utilisent gardent leur copie.`)) return;
+                if ((await run(link.profileDelete(profile.id), "Profil retiré")) === undefined) return;
+                setProfiles(await link.profiles());
+                setProfileId("generic-rgb");
+                setModeName("");
+              }}
+            />
+          )}
           {profile && (
             <p className="w-full truncate text-xs text-text-muted" title={mode?.channels.map((c) => c.name).join(", ")}>
               Source : {SOURCE[profile.source] ?? profile.source}
@@ -223,6 +309,34 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
             <Button
               size="sm"
               variant="ghost"
+              onClick={() => setWizard(patch.groups.map((g) => ({ group_id: g.id, profile_id: g.code === "G" ? "generic-mover" : "generic-drgb", mode_name: null, count: 0 })))}
+            >
+              Assistant…
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={async () => {
+                if (patch.fixtures.length && !confirm("Remplacer tous les projecteurs par le patch de démonstration ? (Ctrl+Z pour annuler)")) return;
+                apply(await run(link.patchDemo(), "Patch de démonstration chargé"));
+              }}
+            >
+              Démo
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={patch.fixtures.length === 0}
+              onClick={async () => {
+                const path = await link.pickExportPath("csv", "patch");
+                if (path) await run(link.patchExportCsv(path), "Liste exportée en CSV");
+              }}
+            >
+              CSV
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
               icon={<Upload size={14} />}
               onClick={async () => {
                 const path = await link.pickFile("lumapatch");
@@ -237,7 +351,7 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
               icon={<Download size={14} />}
               disabled={patch.fixtures.length === 0}
               onClick={async () => {
-                const path = await link.pickPatchSavePath("patch");
+                const path = await link.pickExportPath("lumapatch", "patch");
                 if (path) await run(link.patchExport(path), "Patch exporté");
               }}
             >
@@ -272,10 +386,10 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
                       className="size-4 accent-[var(--luma-accent)]"
                     />
                   </th>
-                  <th className="px-2 py-2 font-semibold">Nom</th>
-                  <th className="px-2 py-2 font-semibold">Modèle</th>
+                  {th("name", "Nom")}
+                  {th("model", "Modèle")}
                   <th className="px-2 py-2 font-semibold">Univers</th>
-                  <th className="px-2 py-2 font-semibold">Adresse</th>
+                  {th("address", "Adresse")}
                   <th className="px-2 py-2 font-semibold">Groupes</th>
                   <th className="px-2 py-2"><span className="sr-only">Actions</span></th>
                 </tr>
@@ -309,10 +423,10 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
                           maxLength={60}
                           onBlur={(e) => e.target.value.trim() && e.target.value !== f.name && void update({ ...f, name: e.target.value.trim() })}
                           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                          className="h-8 w-40 rounded-sm border border-transparent bg-transparent px-1.5 text-text hover:border-border-input focus:border-border-input"
+                          className="h-8 w-36 rounded-sm border border-transparent bg-transparent px-1.5 text-text hover:border-border-input focus:border-border-input"
                         />
                       </td>
-                      <td className="max-w-48 truncate whitespace-nowrap px-2 py-1 text-text-muted" title={`${p?.manufacturer} ${p?.model} · ${f.mode_name}`}>
+                      <td className="max-w-40 truncate whitespace-nowrap px-2 py-1 text-text-muted" title={`${p?.manufacturer} ${p?.model} · ${f.mode_name}`}>
                         {p?.model} <span className="tabular text-xs">· {f.footprint} can.</span>
                       </td>
                       <td className="px-2 py-1">
@@ -426,21 +540,62 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
           </fieldset>
         )}
 
-        <h2 className="text-xs font-semibold tracking-wider text-text-muted uppercase">Placement : glisser pour déplacer</h2>
+        <h2 className="text-xs font-semibold tracking-wider text-text-muted uppercase">Placement</h2>
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Aligner et répartir la sélection">
+          <Button size="sm" variant="ghost" disabled={sel.length < 2} onClick={() => arrange("y", "align")}>Aligner en ligne</Button>
+          <Button size="sm" variant="ghost" disabled={sel.length < 2} onClick={() => arrange("x", "align")}>Aligner en colonne</Button>
+          <Button size="sm" variant="ghost" disabled={sel.length < 3} onClick={() => arrange("x", "spread")}>Répartir ↔</Button>
+          <Button size="sm" variant="ghost" disabled={sel.length < 3} onClick={() => arrange("y", "spread")}>Répartir ↕</Button>
+        </div>
+        <p className="text-xs text-text-muted">Clic, Ctrl+clic ou rectangle pour sélectionner, glisser pour déplacer. Au clavier : Ctrl+A, flèches.</p>
         <div className="min-h-48 flex-1">
-          <Plan2D
-            fixtures={patch.fixtures}
-            views={snap?.fixtures ?? []}
-            editable
-            selected={selected[0] ?? null}
-            onSelect={(id) => setSelected(id ? [id] : [])}
-            onMove={(id, x, y) => {
-              const f = patch.fixtures.find((z) => z.id === id);
-              if (f) void update({ ...f, pos2d_x: x, pos2d_y: y });
-            }}
-          />
+          <Plan2D fixtures={patch.fixtures} views={snap?.fixtures ?? []} editable selected={selected} onSelect={setSelected} onMove={(m) => void move(m)} />
         </div>
       </section>
+
+      <FormDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} title={editing?.id ? `Modifier « ${editing.model} »` : "Nouveau profil"} width={760}>
+        {editing && <ProfileEditor initial={editing} onSave={(p) => void saveProfile(p)} onCancel={() => setEditing(null)} />}
+      </FormDialog>
+
+      <FormDialog
+        open={wizard !== null}
+        onOpenChange={(o) => !o && setWizard(null)}
+        title="Assistant de nouveau patch"
+        description="Indiquez le nombre de projecteurs par position. Le patch actuel est remplacé (Ctrl+Z pour annuler) ; les adresses et univers sont choisis automatiquement."
+        width={600}
+      >
+        {wizard && (
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const v = await run(link.patchWizard(wizard), "Nouveau patch créé");
+              if (v) {
+                apply(v);
+                setWizard(null);
+              }
+            }}
+          >
+            {wizard.map((r, i) => {
+              const g = patch.groups.find((x) => x.id === r.group_id);
+              const set = (c: Partial<WizardRow>) => setWizard(wizard.map((x, j) => (j === i ? { ...x, ...c } : x)));
+              return (
+                <fieldset key={r.group_id} className="flex items-end gap-2">
+                  <legend className="sr-only">{g?.name}</legend>
+                  <span className="w-36 truncate pb-2 text-sm">{g?.code} · {g?.name}</span>
+                  <NumberField label="Nombre" value={r.count} min={0} max={64} onChange={(count) => set({ count })} />
+                  <Select label="Modèle" value={r.profile_id} onChange={(profile_id) => set({ profile_id })} options={profiles.map((p) => ({ value: p.id, label: `${p.manufacturer === "Générique" ? "" : `${p.manufacturer} · `}${p.model}` }))} />
+                </fieldset>
+              );
+            })}
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <span className="mr-auto text-xs text-text-muted">{wizard.reduce((s, r) => s + r.count, 0)} projecteurs</span>
+              <Button type="button" onClick={() => setWizard(null)}>Annuler</Button>
+              <Button type="submit" variant="primary" disabled={wizard.every((r) => r.count === 0)}>Créer le patch</Button>
+            </div>
+          </form>
+        )}
+      </FormDialog>
     </div>
   );
 }

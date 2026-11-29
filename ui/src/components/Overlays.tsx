@@ -87,8 +87,8 @@ export function ConfirmDialog({
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 bg-black/60" />
-        <AlertDialog.Content className="fixed top-1/2 left-1/2 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-surface-2 p-5 shadow-pop">
+        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+        <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-surface-2 p-5 shadow-pop">
           <AlertDialog.Title className="text-lg font-semibold">{title}</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-sm text-text-muted">{description}</AlertDialog.Description>
           <div className="mt-5 flex justify-end gap-2">
@@ -101,6 +101,46 @@ export function ConfirmDialog({
               </Button>
             </AlertDialog.Action>
           </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  );
+}
+
+/** Dialogue de saisie (éditeur, assistant). Échap ou « Fermer » abandonne ; le contenu fournit ses boutons. */
+export function FormDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  width = 720,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  title: string;
+  description?: string;
+  width?: number;
+  children: ReactNode;
+}) {
+  return (
+    <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+        <AlertDialog.Content
+          style={{ width }}
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] max-w-[95vw] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border border-border bg-surface-2 p-5 shadow-pop"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <AlertDialog.Title className="text-lg font-semibold">{title}</AlertDialog.Title>
+              <AlertDialog.Description className={description ? "mt-1 text-sm text-text-muted" : "sr-only"}>{description ?? title}</AlertDialog.Description>
+            </div>
+            <AlertDialog.Cancel asChild>
+              <Button size="sm" variant="ghost">Fermer</Button>
+            </AlertDialog.Cancel>
+          </div>
+          <div className="min-h-0 overflow-auto">{children}</div>
         </AlertDialog.Content>
       </AlertDialog.Portal>
     </AlertDialog.Root>

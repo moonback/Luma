@@ -70,7 +70,20 @@ export type Attr =
 
 export interface Mode {
   name: string;
-  channels: { attr: Attr; name: string; default: number; slots?: { value: number; color: Hex; name: string }[] }[];
+  channels: Channel[];
+}
+export interface Channel {
+  attr: Attr;
+  name: string;
+  default: number;
+  slots?: { value: number; color: Hex; name: string }[];
+  range?: [number, number]; // plage utile (intensité et couleur)
+}
+export interface WizardRow {
+  group_id: string;
+  profile_id: string;
+  mode_name: string | null;
+  count: number;
 }
 export interface FixtureSettings {
   invert_pan: boolean;

@@ -690,6 +690,12 @@ impl Engine {
             let has_white = mode.channels.iter().any(|c| c.attr == Attr::White);
             // RGB → RGBW : la part commune des trois primaires passe sur le blanc.
             let w = if has_white { lit.r.min(lit.g).min(lit.b) } else { 0 };
+            // Puis → RGBA : l'ambre (≈ rouge plein + vert à moitié) prend ce qu'il peut du reste.
+            // shortcut: proportion ambre fixe (2 R : 1 V) ; calibrer par profil si un ambre réel s'en écarte.
+            let (mut r, mut g, b) = (lit.r - w, lit.g - w, lit.b - w);
+            let a = if mode.channels.iter().any(|c| c.attr == Attr::Amber) { r.min(g.saturating_mul(2)) } else { 0 };
+            r -= a;
+            g -= a / 2;
             // Position machine (swap, inversions, limites) sur 16 bits : canal grossier + canal fin.
             let (mp, mt) = fx.settings.map(pan, tilt);
             let p16 = (mp * 65535.0).round() as u16;
@@ -698,10 +704,11 @@ impl Engine {
             for (i, ch) in mode.channels.iter().enumerate() {
                 let v = match ch.attr {
                     Attr::Dimmer => (intensity * 255.0).round() as u8,
-                    Attr::Red => lit.r - w,
-                    Attr::Green => lit.g - w,
-                    Attr::Blue => lit.b - w,
+                    Attr::Red => r,
+                    Attr::Green => g,
+                    Attr::Blue => b,
                     Attr::White => w,
+                    Attr::Amber => a,
                     Attr::Pan => (p16 >> 8) as u8,
                     Attr::PanFine => p16 as u8,
                     Attr::Tilt => (t16 >> 8) as u8,
@@ -716,6 +723,13 @@ impl Engine {
                         })
                         .map_or(ch.default, |s| s.value),
                     _ => ch.default,
+                };
+                // Plage utile (ex. dimmer qui ne s'allume qu'à partir de 10) : seulement intensité et couleur.
+                let v = match (ch.range, ch.attr) {
+                    (Some([lo, hi]), Attr::Dimmer | Attr::Red | Attr::Green | Attr::Blue | Attr::White | Attr::Amber | Attr::Uv) => {
+                        (lo as f32 + v as f32 * (hi as f32 - lo as f32) / 255.0).round() as u8
+                    }
+                    _ => v,
                 };
                 let slot = &mut uni[(fx.address - 1) as usize + i];
                 *slot = (*slot).max(v); // canaux partagés (machines identiques) : HTP au canal
@@ -1331,11 +1345,12 @@ pub(crate) mod tests {
             modes: vec![luma_model::Mode {
                 name: "2".into(),
                 channels: vec![
-                    luma_model::ChannelDef { attr: Attr::Dimmer, name: "D".into(), default: 0, slots: vec![] },
+                    luma_model::ChannelDef { attr: Attr::Dimmer, name: "D".into(), default: 0, slots: vec![], range: None },
                     luma_model::ChannelDef {
                         attr: Attr::ColorWheel,
                         name: "Roue".into(),
                         default: 0,
+                        range: None,
                         slots: vec![slot(0, Rgb::WHITE, "Blanc"), slot(20, Rgb::new(255, 0, 0), "Rouge"), slot(40, Rgb::new(0, 0, 255), "Bleu")],
                     },
                 ],
@@ -1349,6 +1364,50 @@ pub(crate) mod tests {
         e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
         e.apply(Command::PadPress { col: 1, row: 7 }).unwrap(); // violet (160,0,255) → bleu le plus proche
         assert_eq!(e.tick(25).frame.get(1, 31), 40);
+    }
+
+    /// Un PAR « D A R G B » (5 canaux, dimmer à plage utile 10..=200) @40 dans la Face.
+    fn rgba_engine() -> Engine {
+        use luma_model::{ChannelDef, Mode, Profile};
+        let c = |attr, range| ChannelDef { attr, name: "x".into(), default: 0, slots: vec![], range };
+        let mut p = sample_patch();
+        p.profiles.push(Profile {
+            id: "rgba".into(),
+            manufacturer: "Test".into(),
+            model: "RGBA".into(),
+            kind: "par".into(),
+            source: "user".into(),
+            source_license: None,
+            modes: vec![Mode {
+                name: "5".into(),
+                channels: vec![c(Attr::Dimmer, Some([10, 200])), c(Attr::Amber, None), c(Attr::Red, None), c(Attr::Green, None), c(Attr::Blue, None)],
+            }],
+        });
+        p.fixtures.push(Fixture { profile_id: "rgba".into(), mode_name: "5".into(), ..fixture("a1", "generic-rgb", 5, 40) });
+        p.groups[0].members.push("a1".into());
+        let mut e = Engine::new();
+        e.apply(Command::SetPatch { patch: p }).unwrap();
+        e
+    }
+
+    #[test]
+    fn rgba_takes_amber_out_of_red_and_green() {
+        let mut e = rgba_engine();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        e.apply(Command::PadPress { col: 1, row: 3 }).unwrap(); // orange (255, 96, 0)
+        let o = e.tick(25);
+        // ambre = min(255, 2 × 96) = 192 ; reste R 63, V 0.
+        assert_eq!([o.frame.get(1, 41), o.frame.get(1, 42), o.frame.get(1, 43), o.frame.get(1, 44)], [192, 63, 0, 0]);
+    }
+
+    #[test]
+    fn useful_range_rescales_intensity_channels_only() {
+        let mut e = rgba_engine();
+        assert_eq!(e.tick(25).frame.get(1, 40), 10, "dimmer à 0 = bas de la plage utile");
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        assert_eq!(e.tick(25).frame.get(1, 40), 200, "dimmer plein = haut de la plage");
+        e.apply(Command::Fader { col: 1, value: 50 }).unwrap();
+        assert_eq!(e.tick(25).frame.get(1, 40), 105);
     }
 
     #[test]
