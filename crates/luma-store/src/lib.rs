@@ -1,5 +1,3 @@
-pub mod library;
-
 //! Fichier de show Luma (*.lumashow, SQLite). Schéma unique : replica/schema.sql.
 //!
 //! Le show est édité dans une copie en mémoire ; « Enregistrer » fait `VACUUM INTO` un fichier
@@ -15,6 +13,8 @@ use std::path::{Path, PathBuf};
 const SCHEMA: &str = include_str!("../../../replica/schema.sql");
 pub const SCHEMA_VERSION: i64 = 1;
 pub const EXTENSION: &str = "lumashow";
+
+pub mod library;
 
 #[derive(Debug)]
 pub enum StoreError {
