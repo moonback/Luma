@@ -6,7 +6,10 @@ mod show;
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
 use luma_model::{Fixture, Profile};
-use show::{AddFixtures, App, PatchView, ShowInfo};
+use luma_dmx::artnet::Node;
+use luma_dmx::usb::PortInfo;
+use luma_midi::{MidiPorts, MidiStatus};
+use show::{AddFixtures, App, OutputChoice, OutputState, PatchView, ShowInfo};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -118,8 +121,68 @@ fn patch_delete(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
     lock(&state)?.delete_fixtures(&ids)
 }
 
+#[tauri::command]
+fn output_state(state: State<AppState>) -> Res<OutputState> {
+    Ok(lock(&state)?.output_state())
+}
+
+#[tauri::command]
+fn output_ports(state: State<AppState>) -> Res<Vec<PortInfo>> {
+    Ok(lock(&state)?.output_ports())
+}
+
+#[tauri::command]
+fn output_connect(state: State<AppState>, choice: OutputChoice) -> Res<OutputState> {
+    let r = lock(&state)?.connect_output(choice);
+    match &r {
+        Ok(s) => eprintln!("[luma] sortie : {:?}", s.current),
+        Err(e) => eprintln!("[luma] sortie refusée : {e}"),
+    }
+    r
+}
+
+/// Recherche des nodes Art-Net (ArtPoll en diffusion) ; attend 1,5 s les réponses.
+/// Le verrou de l'application n'est pas tenu pendant l'attente.
+#[tauri::command]
+async fn artnet_discover(state: State<'_, AppState>, also: Vec<std::net::Ipv4Addr>) -> Res<Vec<Node>> {
+    let svc = lock(&state)?.artnet_service()?;
+    svc.poll(&also)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        svc.nodes()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn midi_ports(state: State<AppState>) -> Res<MidiPorts> {
+    lock(&state)?.midi_ports()
+}
+
+#[tauri::command]
+fn midi_connect(state: State<AppState>, input: String, output: String) -> Res<MidiStatus> {
+    lock(&state)?.midi_connect(&input, &output)
+}
+
+#[tauri::command]
+fn midi_disconnect(state: State<AppState>) -> Res<()> {
+    lock(&state)?.midi_disconnect();
+    Ok(())
+}
+
+#[tauri::command]
+fn midi_status(state: State<AppState>) -> Res<Option<MidiStatus>> {
+    Ok(lock(&state)?.midi_status())
+}
+
 fn main() {
-    let app = App::start().expect("démarrage du moteur");
+    let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
+    let mut app = App::start(settings).expect("démarrage du moteur");
+    match app.midi_autoconnect() {
+        Some(st) => eprintln!("[luma] contrôleur MIDI ouvert : {} ({:?})", st.input, st.link),
+        None => eprintln!("[luma] aucun APC mini mk2 détecté"),
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1) })
@@ -157,7 +220,15 @@ fn main() {
             patch_add,
             patch_update_fixture,
             patch_set_groups,
-            patch_delete
+            patch_delete,
+            output_state,
+            output_ports,
+            output_connect,
+            artnet_discover,
+            midi_ports,
+            midi_connect,
+            midi_disconnect,
+            midi_status
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Luma");

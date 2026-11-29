@@ -1,16 +1,16 @@
 feature,area,priority,original,clone,notes
-Trame DMX 4 univers x 512 canaux émise par timer dédié (25 fps),dmx-core,must,yes,partial,"40 i/s, minuteur 1 ms, retard moyen ~3 µs mesuré ; envoyée seulement à la Simulation (Art-Net/USB en phase backend)"
+Trame DMX 4 univers x 512 canaux émise par timer dédié (25 fps),dmx-core,must,yes,partial,"40 i/s, minuteur 1 ms, retard moyen ~3 µs ; envoyée à la sortie choisie (Simulation, Art-Net, USB) ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)"
 Mode simulation sans matériel (aucune sortie physique; plan 2D/3D et moniteur actifs),dmx-core,must,no,partial,"sortie Simulation + badge permanent + plan 2D, testés ; plan 3D et Moniteur DMX pas encore construits"
-Sortie Art-Net (ArtDMX UDP 6454) vers IP cible,output,must,yes,no,IP par défaut 2.0.0.15; à tester sur node réel
-Découverte des nodes Art-Net (ArtPoll / liste des appareils qui répondent),output,must,yes,no,
-Saisie manuelle de l'IP du node,output,must,yes,no,
-Aiguillage ligne DMX 1-4 vers univers Art-Net et node,output,must,yes,no,
-Mode miroir (même univers sur deux lignes),output,should,yes,no,
-Ligne désactivée ou en entrée DMX,output,could,yes,no,
-Sortie USB ENTTEC DMX USB Pro,output,must,yes,no,1 univers par USB
-Sortie USB ENTTEC Open DMX / FTDI (break/MAB logiciel),output,must,yes,no,config utilisateur = Open DMX sur COM3 (présence non vérifiée)
+Sortie Art-Net (ArtDMX UDP 6454) vers IP cible,output,must,yes,partial,implémentée ; paquets vérifiés en boucle locale UDP ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)
+Découverte des nodes Art-Net (ArtPoll / liste des appareils qui répondent),output,must,yes,partial,ArtPoll en diffusion + ArtPollReply décodé (testé sur paquet synthétique) ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)
+Saisie manuelle de l'IP du node,output,must,yes,yes,champ validé (UI + Rust)
+Aiguillage ligne DMX 1-4 vers univers Art-Net et node,output,must,yes,partial,"4 lignes, univers Art-Net 15 bits, node par ligne ; testé en boucle locale ; réglage mémorisé par machine (pas encore dans le show) ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)"
+Mode miroir (même univers sur deux lignes),output,should,yes,partial,testé en boucle locale ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)
+Ligne désactivée ou en entrée DMX,output,could,yes,partial,désactivée oui ; entrée DMX non
+Sortie USB ENTTEC DMX USB Pro,output,must,yes,partial,label 6 + détection par label 3 (Connecté seulement si le boîtier répond) ; testé sur port simulé ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)
+Sortie USB ENTTEC Open DMX / FTDI (break/MAB logiciel),output,must,yes,partial,"250 kbaud 8N2, break puis MAB puis 513 octets ; testé sur port simulé ; timing réel non mesuré ; statut jamais « connecté » (pas de retour possible). La config MyStrow « COM3 » désigne en réalité un port Intel AMT, refusé ; jamais testé sur matériel réel (aucun node/interface branché le 2026-11-29)"
 Autres interfaces USB (Eurolite PRO / DMXKing / générique série),output,should,yes,no,
-Détection port occupé par un autre logiciel,output,must,yes,no,message « port inaccessible »
+Détection port occupé par un autre logiciel,output,must,yes,partial,message clair à l'échec d'ouverture ; non testé avec un port réellement occupé
 Assistant de configuration réseau (IP PC 2.0.0.1/8 auto ou manuel),output,could,yes,no,demande droits admin
 Coupure / activation globale de la sortie DMX avec confirmation,output,must,yes,no,
 DMX Tester (512 canaux / test par groupe / univers),diagnostic,should,yes,no,
@@ -144,9 +144,9 @@ Mode Live (MUSICAL / AMBIANCE / MANUEL) sur n'importe quelle source,ai,must,yes,
 Onglets Live couleurs / mouvement / dimmer / gobo / strob / spécial / séquence,ai,should,yes,no,
 Mouvement AUTO des lyres calé sur le tempo,ai,could,yes,no,
 Limiter les groupes pilotés par l'IA,ai,should,yes,no,
-Contrôle MIDI : détection des ports et entrée notes/CC,midi,must,yes,no,
-AKAI APC mini mk2 reconnu automatiquement (pads / faders / mute),midi,must,yes,no,à tester avec le contrôleur réel
-Retour LED RGB des pads de l'APC mini mk2,midi,must,yes,no,protocole à confirmer sur la doc publique Akai
+Contrôle MIDI : détection des ports et entrée notes/CC,midi,must,yes,partial,ports listés (testé sur cette machine : aucune entrée MIDI) ; notes/CC → commandes testées par fonctions ; profil APC uniquement ; jamais testé avec un contrôleur
+AKAI APC mini mk2 reconnu automatiquement (pads / faders / mute),midi,must,yes,partial,"détection au démarrage par nom de port + identification MIDI (Connecté seulement sur réponse) ; correspondance d'après la description publique du protocole, à confirmer ; aucun APC branché le 2026-11-29"
+Retour LED RGB des pads de l'APC mini mk2,midi,must,yes,partial,"SysEx RGB par pad, envoi des seuls changements ~25 Hz, LED éteintes à la déconnexion ; format SysEx à confirmer sur le contrôleur et la doc Akai"
 Novation Launchpad Mini MK3,midi,could,yes,no,
 Assistant de mapping pour un contrôleur inconnu,midi,should,yes,no,
 Export de profil de contrôleur,midi,could,yes,no,

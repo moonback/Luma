@@ -1,6 +1,8 @@
-//! Sorties DMX derrière une seule interface.
-//! Phase build : seule la sortie Simulation existe. Art-Net et USB-DMX arrivent en phase backend,
-//! derrière ce même trait ; rien n'est donc émis sur le réseau ni sur un port COM pour l'instant.
+//! Sorties DMX derrière une seule interface : Simulation, Art-Net 4, USB Pro, Open DMX.
+//! Aucune sortie physique n'est ouverte sans action explicite de l'utilisateur.
+
+pub mod artnet;
+pub mod usb;
 
 use luma_model::DmxFrame;
 use serde::Serialize;

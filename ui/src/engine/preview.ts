@@ -3,7 +3,7 @@
 // Ce n'est PAS le moteur : il reproduit grossièrement la couche « pads/faders » pour l'affichage.
 // La vérité (fusion, DMX, enregistrement) est le moteur Rust, testé par cargo test.
 import type { EngineLink } from "./link";
-import type { AddFixtures, Command, Fixture, Group, Patch, PatchView, Profile, Snapshot } from "./types";
+import type { AddFixtures, ArtNetConfig, Command, Fixture, Group, OutputState, Patch, PatchView, Profile, Snapshot } from "./types";
 
 const PALETTE = ["#ffffff", "#ff0000", "#ff6000", "#ffc800", "#00ff00", "#0040ff", "#a000ff", "#ff008c"];
 const NOT_HERE = "Disponible seulement dans l'application de bureau (aperçu navigateur).";
@@ -18,6 +18,11 @@ const PROFILES: Profile[] = [
   { id: "generic-dimmer", manufacturer: "Générique", model: "Gradateur", kind: "dimmer", source: "user", source_license: null,
     modes: [{ name: "1 canal", channels: [{ attr: "dimmer", name: "dimmer", default: 0 }] }] },
 ];
+
+const DEFAULT_ARTNET: ArtNetConfig = {
+  node_ip: "2.0.0.15",
+  routes: [1, 2, 3, 4].map((l) => ({ line: l, enabled: l === 1, luma_universe: l, artnet_universe: l - 1, node_ip: null })),
+};
 
 const GROUPS: [string, string][] = [["A", "Face"], ["B", "Latéraux"], ["C", "Contre"], ["D", "Douche 1"], ["E", "Douche 2"], ["F", "Douche 3"]];
 const ROW_Y: Record<string, number> = { "grp-A": 0.85, "grp-B": 0.55, "grp-C": 0.15, "grp-D": 0.35, "grp-E": 0.5, "grp-F": 0.65 };
@@ -121,6 +126,17 @@ export function browserPreviewLink(): EngineLink {
       }
       return view();
     },
+    outputState: async (): Promise<OutputState> => ({ current: { kind: "simulation" }, settings: { artnet: DEFAULT_ARTNET, last_usb: null } }),
+    outputPorts: async () => [],
+    async outputConnect(choice) {
+      if (choice.kind !== "simulation") throw new Error(NOT_HERE);
+      return { current: choice, settings: { artnet: DEFAULT_ARTNET, last_usb: null } };
+    },
+    artnetDiscover: async () => { throw new Error(NOT_HERE); },
+    midiPorts: async () => ({ inputs: [], outputs: [] }),
+    midiConnect: async () => { throw new Error(NOT_HERE); },
+    midiDisconnect: async () => {},
+    midiStatus: async () => null,
     async patchDelete(ids) {
       patch.fixtures = patch.fixtures.filter((f) => !ids.includes(f.id));
       patch.groups.forEach((grp) => (grp.members = grp.members.filter((m) => !ids.includes(m))));

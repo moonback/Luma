@@ -458,12 +458,12 @@ Tous les statuts sont « non testé » au départ.
 
 | sortie / périphérique | test | statut |
 | --- | --- | --- |
-| Simulation | tests automatiques et plan 2D | non testé |
-| Art-Net (node réel) | ArtPollReply reçu et projecteur qui réagit | non testé |
-| Art-Net (sans matériel) | capture Wireshark des ArtDMX en boucle locale | non testé |
-| ENTTEC Open DMX (COM3) | projecteur qui réagit et timing mesuré | non testé, **présence non vérifiée** |
-| ENTTEC DMX USB Pro | projecteur qui réagit | non testé (matériel inconnu) |
-| APC mini mk2 | pads, faders, LED | non testé (matériel à confirmer) |
+| Simulation | tests automatiques et plan 2D | **testé** (tests luma-dmx, runtime, luma-app ; interface) |
+| Art-Net (node réel) | ArtPollReply reçu et projecteur qui réagit | **non testé** : aucun node sur le réseau le 2026-11-29 |
+| Art-Net (sans matériel) | paquets ArtDMX reçus par un socket UDP en boucle locale | **testé** (test `loopback_routes_mirror_and_honest_status`) |
+| ENTTEC Open DMX | projecteur qui réagit et timing mesuré | **non testé** : aucune interface FTDI branchée. COM3 sur cette machine = port série Intel AMT, refusé par Luma |
+| ENTTEC DMX USB Pro | réponse label 3 puis projecteur qui réagit | **non testé** sur matériel ; protocole testé sur port simulé |
+| APC mini mk2 | pads, faders, LED | **non testé** : aucun contrôleur AKAI branché le 2026-11-29 |
 | Capture loopback | jauge qui bouge avec Spotify | non testé |
 | MIDI Clock (loopMIDI et VirtualDJ) | BPM stable | non testé |
 | 2e écran vidéo | lecture synchronisée | non testé |

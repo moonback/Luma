@@ -103,9 +103,9 @@ export function ConfirmDialog({
   );
 }
 
-export function Tabs({ tabs, label }: { tabs: { id: string; label: string; content: ReactNode }[]; label: string }) {
+export function Tabs({ tabs, label, initial }: { tabs: { id: string; label: string; content: ReactNode }[]; label: string; initial?: string }) {
   return (
-    <RTabs.Root defaultValue={tabs[0]?.id} className="flex flex-col">
+    <RTabs.Root defaultValue={initial ?? tabs[0]?.id} className="flex flex-col">
       <RTabs.List aria-label={label} className="flex gap-1 border-b border-border">
         {tabs.map((t) => (
           <RTabs.Trigger

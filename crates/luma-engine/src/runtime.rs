@@ -40,7 +40,7 @@ pub struct Snapshot {
 }
 
 struct OutputShared {
-    name: String,
+    name: Mutex<String>,
     status: Mutex<LinkStatus>,
     frames: AtomicU64,
     last_error: Mutex<Option<String>>,
@@ -48,6 +48,7 @@ struct OutputShared {
 
 pub struct EngineHandle {
     tx: Sender<Command>,
+    swap: Sender<Box<dyn DmxOutput>>,
     snapshot: Arc<ArcSwap<Snapshot>>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
@@ -58,6 +59,11 @@ impl EngineHandle {
     pub fn send(&self, cmd: Command) -> Result<(), CommandError> {
         cmd.check()?;
         self.tx.send(cmd).map_err(|_| CommandError("moteur arrêté".into()))
+    }
+
+    /// Remplace la sortie DMX à chaud (le moteur ne s'arrête pas). L'ancienne sortie est fermée.
+    pub fn set_output(&self, output: Box<dyn DmxOutput>) -> Result<(), CommandError> {
+        self.swap.send(output).map_err(|_| CommandError("moteur arrêté".into()))
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -85,7 +91,7 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
     let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(OutputShared {
-        name: output.name(),
+        name: Mutex::new(output.name()),
         status: Mutex::new(output.status()),
         frames: AtomicU64::new(0),
         last_error: Mutex::new(None),
@@ -96,7 +102,7 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
         Snapshot {
             surface: engine.surface(),
             fixtures: out.fixtures,
-            output: OutputInfo { name: shared.name.clone(), status: output.status(), frames_sent: 0, last_error: None },
+            output: OutputInfo { name: output.name(), status: output.status(), frames_sent: 0, last_error: None },
             stats: Stats { fps, ..Default::default() },
         }
     };
@@ -105,14 +111,22 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
     // Thread de sortie : envoie la dernière trame reçue. File de 1 : si la sortie traîne,
     // les trames intermédiaires sont abandonnées plutôt que mises en retard.
     let (ftx, frx): (SyncSender<DmxFrame>, Receiver<DmxFrame>) = mpsc::sync_channel(1);
+    let (swap_tx, swap_rx): (Sender<Box<dyn DmxOutput>>, Receiver<Box<dyn DmxOutput>>) = mpsc::channel();
     let out_shared = shared.clone();
     let out_thread = thread::Builder::new()
         .name("luma-dmx-out".into())
         .spawn(move || {
             for frame in frx {
+                // Changement de sortie demandé : l'ancienne est libérée (port / socket fermés) ici.
+                while let Ok(next) = swap_rx.try_recv() {
+                    output = next;
+                    *out_shared.name.lock().unwrap() = output.name();
+                    *out_shared.last_error.lock().unwrap() = None;
+                }
                 match output.send(&frame) {
                     Ok(()) => {
                         out_shared.frames.fetch_add(1, Ordering::Relaxed);
+                        *out_shared.last_error.lock().unwrap() = None;
                     }
                     Err(e) => *out_shared.last_error.lock().unwrap() = Some(e.0),
                 }
@@ -157,7 +171,7 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
                     surface: engine.surface(),
                     fixtures: out.fixtures,
                     output: OutputInfo {
-                        name: shared.name.clone(),
+                        name: shared.name.lock().unwrap().clone(),
                         status: *shared.status.lock().unwrap(),
                         frames_sent: shared.frames.load(Ordering::Relaxed),
                         last_error: shared.last_error.lock().unwrap().clone(),
@@ -173,7 +187,7 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
         })
         .expect("thread moteur");
 
-    EngineHandle { tx, snapshot, stop, threads: vec![engine_thread, out_thread] }
+    EngineHandle { tx, swap: swap_tx, snapshot, stop, threads: vec![engine_thread, out_thread] }
 }
 
 fn sleep_until(deadline: Instant) {
@@ -239,6 +253,25 @@ mod tests {
             "cadence : {} ticks, retard moyen {} µs, max {} µs, {} trames envoyées",
             s.stats.ticks, s.stats.avg_late_us, s.stats.max_late_us, s.output.frames_sent
         );
+        h.shutdown();
+    }
+
+    #[test]
+    fn output_can_be_swapped_while_running() {
+        let (a, pa) = Simulation::new();
+        let (b, pb) = Simulation::new();
+        let mut engine = Engine::new();
+        engine.apply(Command::SetPatch { patch: sample_patch() }).unwrap();
+        let h = spawn(engine, Box::new(a), 40);
+        thread::sleep(Duration::from_millis(150));
+        h.set_output(Box::new(b)).unwrap();
+        h.send(Command::Fader { col: 1, value: 100 }).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let a_frames = pa.frames.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(pa.frames.load(Ordering::Relaxed), a_frames, "l'ancienne sortie ne doit plus rien recevoir");
+        assert!(pb.frames.load(Ordering::Relaxed) >= 5, "la nouvelle sortie doit recevoir les trames");
+        assert_eq!(pb.last.lock().unwrap().get(1, 1), 255);
         h.shutdown();
     }
 

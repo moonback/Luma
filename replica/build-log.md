@@ -5,7 +5,8 @@
 | S01 Fenêtre principale (réduite) | 2026-11-29 | partiel | playlist, transport, effets E1–E8, mémoires, aperçu vidéo, rôles de colonnes autres que « groupe » | le fader : les appuis rapides au clavier partaient de la valeur affichée (en retard d'une image) et se perdaient ; corrigé |
 | S09 Patch DMX (réduit) | 2026-11-29 | partiel | tri, filtre, fiche détaillée, dipswitch, réglages lyres, undo/redo, import/export | placement sur le plan : un 2e ajout dans un même groupe superposait les projecteurs ; corrigé |
 | S11 Bibliothèque (réduite) | 2026-11-29 | partiel | vraie bibliothèque (OFL CC0 + QLC+ Apache 2.0), recherche, « Mes projecteurs » | — |
-| S02/S03 Sortie DMX | — | non commencé | phase backend (Art-Net, USB) | — |
+| S24 Contrôleur MIDI (onglet de Sortie) | 2026-11-29 | partiel | essai avec un vrai APC mini mk2, assistant pour d'autres contrôleurs, MIDI Clock | aucun contrôleur branché : profil écrit d'après la description publique, toutes les valeurs à confirmer |
+| S02/S03 Sortie DMX | 2026-11-29 | partiel | essais sur matériel réel, assistant réseau, entrée DMX, moniteur/testeur DMX | COM3 n'est pas une interface DMX (port Intel AMT) : ajout d'un refus des ports non FTDI ; tests réseau confinés à la boucle locale |
 
 ## 2026-11-29 : tranche verticale terminée (moteur → application → interface)
 
@@ -64,3 +65,19 @@
 **Dette notée** :
 - Couleurs brutes restantes : `border-black/30` (Pad), `bg-black/60` (Overlays), alpha en suffixe hex (Plan2D). Il faut ajouter un jeton `scrim`.
 - Un rechargement brutal de la WebView pourrait laisser un flux à 30 Hz orphelin : sans gravité.
+
+## 2026-11-29 : phase matériel (sorties DMX + MIDI)
+
+- 58 tests Rust passent, sans aucun avertissement de compilation.
+- **Sorties DMX** :
+  - Art-Net 4 testé en boucle locale UDP ; USB Pro et Open DMX testés sur port simulé ;
+  - refus des ports qui ne sont pas FTDI (COM3 = Intel AMT) ;
+  - changement de sortie à chaud ;
+  - écran Sortie (S02/S03).
+- **MIDI** :
+  - profil APC mini mk2 (entrées, LED RGB, identification) ;
+  - détection au démarrage, vérifiée sur l'application réelle : « aucun APC mini mk2 détecté » ;
+  - onglet Contrôleur MIDI (S24).
+- **Aucun essai sur matériel réel** : ni node, ni interface FTDI, ni contrôleur MIDI sur la machine. La marche à suivre est dans `backend.md`.
+- Captures : `clone-screens/S02-sortie-artnet-1280x720.jpg` et `S24-midi-1280x720.jpg`.
+- Fonctionnalités indispensables (79) : 9 faites, 22 partielles, 48 à faire.

@@ -1,7 +1,10 @@
 //! Logique de l'application, indépendante de Tauri (testable) : show ouvert + moteur.
 //! Chaque modification du patch passe par : validation → enregistrement dans le show → moteur.
 
-use luma_dmx::Simulation;
+use luma_dmx::artnet::{ArtNetConfig, ArtNetOutput, ArtNetService};
+use luma_dmx::usb::{self, EnttecPro, OpenDmx, PortInfo, UsbKind};
+use luma_dmx::{DmxOutput, Simulation};
+use luma_midi::{ApcLink, MidiPorts, MidiStatus};
 use luma_engine::runtime::{self, EngineHandle};
 #[cfg(test)]
 use luma_engine::runtime::Snapshot;
@@ -9,8 +12,47 @@ use luma_engine::{Command, Engine};
 use luma_model::{builtin_profiles, Fixture, Patch, Profile};
 use luma_store::{new_id, ShowStore};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Sortie choisie par l'utilisateur. Rien de physique n'est ouvert tant qu'il ne l'a pas demandé.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OutputChoice {
+    Simulation,
+    Artnet { config: ArtNetConfig },
+    Usb { port: String, usb: UsbKind },
+}
+
+/// Réglages machine (%APPDATA%\…\settings.json) : la dernière sortie et la config Art-Net mémorisée.
+/// shortcut: l'aiguillage vit ici (machine) et pas encore dans la table output_routes du show.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Settings {
+    #[serde(default)]
+    pub artnet: ArtNetConfig,
+    #[serde(default)]
+    pub last_usb: Option<(String, UsbKind)>,
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct OutputState {
+    pub current: OutputChoice,
+    pub settings: Settings,
+}
 
 pub const FPS: u32 = 40;
 
@@ -43,16 +85,111 @@ pub struct AddFixtures {
 pub struct App {
     store: ShowStore,
     engine: Arc<EngineHandle>,
+    current: OutputChoice,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    artnet: Option<Arc<ArtNetService>>,
+    midi: Option<ApcLink>,
 }
 
 impl App {
-    /// Démarre avec un show vide et la sortie Simulation (la seule disponible en phase build).
-    pub fn start() -> Result<Self, String> {
+    /// Démarre avec un show vide, toujours sur la Simulation : aucune sortie physique n'est ouverte
+    /// au lancement. Les réglages mémorisés pré-remplissent l'écran Sortie DMX.
+    pub fn start(settings_path: Option<PathBuf>) -> Result<Self, String> {
         let store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         let mut engine = Engine::new();
         engine.apply(Command::SetPatch { patch: store.load_patch().map_err(|e| e.to_string())? }).map_err(|e| e.0)?;
         let (sim, _probe) = Simulation::new();
-        Ok(Self { store, engine: Arc::new(runtime::spawn(engine, Box::new(sim), FPS)) })
+        let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        Ok(Self {
+            store,
+            engine: Arc::new(runtime::spawn(engine, Box::new(sim), FPS)),
+            current: OutputChoice::Simulation,
+            settings,
+            settings_path,
+            artnet: None,
+            midi: None,
+        })
+    }
+
+    /// Branche automatiquement un APC mini mk2 s'il est présent (périphérique local, aucun réseau).
+    pub fn midi_autoconnect(&mut self) -> Option<MidiStatus> {
+        let (i, o) = luma_midi::find_apc(&luma_midi::list_ports().ok()?)?;
+        self.midi_connect(&i, &o).ok()
+    }
+
+    pub fn midi_ports(&self) -> Result<MidiPorts, String> {
+        luma_midi::list_ports()
+    }
+
+    /// Ouvre un contrôleur (profil APC mini mk2). L'éventuel contrôleur précédent est d'abord libéré.
+    pub fn midi_connect(&mut self, input: &str, output: &str) -> Result<MidiStatus, String> {
+        self.midi = None; // libère les ports avant de les rouvrir
+        let link = ApcLink::connect(input, output, self.engine.clone())?;
+        let st = link.status();
+        self.midi = Some(link);
+        Ok(st)
+    }
+
+    pub fn midi_disconnect(&mut self) {
+        self.midi = None;
+    }
+
+    pub fn midi_status(&self) -> Option<MidiStatus> {
+        self.midi.as_ref().map(|m| m.status())
+    }
+
+    pub fn output_state(&self) -> OutputState {
+        OutputState { current: self.current.clone(), settings: self.settings.clone() }
+    }
+
+    pub fn output_ports(&self) -> Vec<PortInfo> {
+        usb::list_ports()
+    }
+
+    /// Service Art-Net (socket UDP 6454), créé à la première demande explicite.
+    pub fn artnet_service(&mut self) -> Result<Arc<ArtNetService>, String> {
+        if let Some(s) = &self.artnet {
+            return Ok(s.clone());
+        }
+        let s = ArtNetService::start()?;
+        self.artnet = Some(s.clone());
+        Ok(s)
+    }
+
+    /// Bascule la sortie. Valide tout avant d'ouvrir quoi que ce soit ; en cas d'échec, la sortie
+    /// en cours reste active.
+    pub fn connect_output(&mut self, choice: OutputChoice) -> Result<OutputState, String> {
+        let out: Box<dyn DmxOutput> = match &choice {
+            OutputChoice::Simulation => Box::new(Simulation::new().0),
+            OutputChoice::Artnet { config } => {
+                config.validate()?;
+                let svc = self.artnet_service()?;
+                Box::new(ArtNetOutput::new(svc, config.clone())?)
+            }
+            OutputChoice::Usb { port, usb: kind } => {
+                let info = usb::list_ports().into_iter().find(|p| &p.name == port).ok_or_else(|| format!("{port} : port introuvable"))?;
+                // Jamais de DMX sur un port qui n'est pas une puce FTDI (ex. port série Intel AMT).
+                if !info.ftdi {
+                    return Err(format!("{port} ({}) n'est pas une interface USB-DMX reconnue : envoi refusé", info.description));
+                }
+                match kind {
+                    UsbKind::EnttecPro => Box::new(EnttecPro::open(port)?),
+                    UsbKind::OpenDmx => Box::new(OpenDmx::open(port)?),
+                }
+            }
+        };
+        self.engine.set_output(out).map_err(|e| e.0)?;
+        match &choice {
+            OutputChoice::Artnet { config } => self.settings.artnet = config.clone(),
+            OutputChoice::Usb { port, usb } => self.settings.last_usb = Some((port.clone(), *usb)),
+            OutputChoice::Simulation => {}
+        }
+        if let Some(p) = &self.settings_path {
+            self.settings.save(p)?;
+        }
+        self.current = choice;
+        Ok(self.output_state())
     }
 
     pub fn engine(&self) -> Arc<EngineHandle> {
@@ -260,7 +397,7 @@ mod tests {
 
     #[test]
     fn vertical_slice_patch_play_save_reopen() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         let v = add(&mut app, 4, "grp-A");
         assert_eq!(v.patch.fixtures.len(), 4);
         assert_eq!(v.patch.fixtures.iter().map(|f| f.address).collect::<Vec<_>>(), vec![1, 4, 7, 10]);
@@ -298,7 +435,7 @@ mod tests {
 
     #[test]
     fn invalid_edit_changes_nothing() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         let v = add(&mut app, 2, "grp-A");
         let mut f = v.patch.fixtures[0].clone();
         f.address = 511; // 3 canaux : dépasse 512
@@ -319,7 +456,7 @@ mod tests {
 
     #[test]
     fn groups_and_delete_keep_patch_consistent() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         let v = add(&mut app, 3, "grp-A");
         let id = v.patch.fixtures[0].id.clone();
         let v = app.set_fixture_groups(&id, &["grp-B".into(), "grp-C".into()]).unwrap();
@@ -332,7 +469,7 @@ mod tests {
 
     #[test]
     fn overlap_is_reported_not_refused() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         add(&mut app, 1, "grp-A");
         let v = app
             .add_fixtures(AddFixtures {
@@ -350,7 +487,7 @@ mod tests {
 
     #[test]
     fn second_batch_in_same_row_does_not_overlap_on_plan() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         add(&mut app, 3, "grp-C");
         let v = add(&mut app, 3, "grp-C");
         let mut xs: Vec<f32> = v.patch.fixtures.iter().map(|f| f.pos2d_x).collect();
@@ -361,18 +498,69 @@ mod tests {
 
     #[test]
     fn save_without_path_asks_for_one() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         assert!(app.save_show(None).is_err());
     }
 
     #[test]
     fn opening_a_bad_file_keeps_current_show() {
-        let mut app = App::start().unwrap();
+        let mut app = App::start(None).unwrap();
         add(&mut app, 2, "grp-A");
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("x.lumashow");
         std::fs::write(&bad, b"rien").unwrap();
         assert!(app.open_show(&bad).is_err());
         assert_eq!(app.patch().unwrap().patch.fixtures.len(), 2);
+    }
+
+    #[test]
+    fn usb_refuses_unknown_or_non_dmx_ports_and_keeps_output() {
+        let mut app = App::start(None).unwrap();
+        let e = app.connect_output(OutputChoice::Usb { port: "COM250".into(), usb: UsbKind::OpenDmx }).unwrap_err();
+        assert!(e.contains("introuvable"), "{e}");
+        // Tout port non FTDI présent sur la machine (ici COM3 = Intel AMT) est refusé sans être ouvert.
+        for p in usb::list_ports().into_iter().filter(|p| !p.ftdi) {
+            let e = app.connect_output(OutputChoice::Usb { port: p.name.clone(), usb: UsbKind::OpenDmx }).unwrap_err();
+            assert!(e.contains("envoi refusé"), "{e}");
+        }
+        assert_eq!(app.output_state().current, OutputChoice::Simulation);
+    }
+
+    #[test]
+    fn invalid_artnet_config_is_refused_before_any_socket() {
+        let mut app = App::start(None).unwrap();
+        let mut config = ArtNetConfig::default();
+        config.routes.iter_mut().for_each(|r| r.enabled = false);
+        assert!(app.connect_output(OutputChoice::Artnet { config }).is_err());
+        assert!(app.artnet.is_none(), "aucun socket réseau ne doit avoir été ouvert");
+        assert_eq!(app.output_state().current, OutputChoice::Simulation);
+    }
+
+    #[test]
+    fn settings_are_remembered_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Luma").join("settings.json");
+        let mut app = App::start(Some(path.clone())).unwrap();
+        app.settings.last_usb = Some(("COM7".into(), UsbKind::EnttecPro));
+        app.connect_output(OutputChoice::Simulation).unwrap();
+        let back = Settings::load(&path);
+        assert_eq!(back.last_usb, Some(("COM7".into(), UsbKind::EnttecPro)));
+        assert_eq!(App::start(Some(path)).unwrap().output_state().settings, back);
+        assert_eq!(Settings::load(&dir.path().join("absent.json")), Settings::default());
+    }
+
+    #[test]
+    fn midi_without_controller_is_honest() {
+        let mut app = App::start(None).unwrap();
+        // Ici aucun APC n'est branché : rien ne doit être ouvert ni annoncé.
+        if luma_midi::find_apc(&app.midi_ports().unwrap()).is_none() {
+            assert!(app.midi_autoconnect().is_none());
+            assert!(app.midi_status().is_none());
+        }
+        let e = app.midi_connect("APC mini mk2", "APC mini mk2").err();
+        if luma_midi::find_apc(&app.midi_ports().unwrap()).is_none() {
+            assert!(e.unwrap().contains("introuvable"));
+            assert!(app.midi_status().is_none());
+        }
     }
 }

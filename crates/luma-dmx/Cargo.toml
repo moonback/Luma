@@ -5,5 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+if-addrs = "0.15.0"
 luma-model = { path = "../luma-model" }
 serde = { version = "1.0.229", features = ["derive"] }
+serialport = "4.10.1"
+socket2 = "0.6.5"

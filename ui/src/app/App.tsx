@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderOpen, Save, SlidersVertical, Spline } from "lucide-react";
+import { Cable, FolderOpen, Save, SlidersVertical, Spline } from "lucide-react";
 import { Button } from "../components/Button";
 import { Menu, useToast } from "../components/Overlays";
 import { SimBadge, StatusPill } from "../components/Status";
@@ -8,10 +8,11 @@ import type { Command, PatchView as PV, ShowInfo } from "../engine/types";
 import { globalShortcutsAllowed } from "../lib/shortcuts";
 import { Console } from "./Console";
 import { PatchView } from "./PatchView";
+import { OutputView } from "./OutputView";
 import { Plan2D } from "./Plan2D";
 import { useSnapshot } from "./useSnapshot";
 
-type Screen = "console" | "patch";
+type Screen = "console" | "patch" | "output";
 
 export function App() {
   const toast = useToast();
@@ -131,6 +132,9 @@ export function App() {
           <Button size="sm" variant={screen === "patch" ? "primary" : "ghost"} icon={<Spline size={14} />} aria-current={screen === "patch" ? "page" : undefined} onClick={() => setScreen("patch")}>
             Patch
           </Button>
+          <Button size="sm" variant={screen === "output" ? "primary" : "ghost"} icon={<Cable size={14} />} aria-current={screen === "output" ? "page" : undefined} onClick={() => setScreen("output")}>
+            Sortie
+          </Button>
         </nav>
         <span className="ml-2 max-w-64 truncate text-sm" title={info?.path ?? undefined}>
           {info?.name ?? "…"}
@@ -175,6 +179,8 @@ export function App() {
               </div>
             </section>
           </div>
+        ) : screen === "output" ? (
+          link && <OutputView link={link} snap={snap} run={run} />
         ) : (
           link && <PatchView link={link} view={view} setView={setView} snap={snap} run={run} />
         )}

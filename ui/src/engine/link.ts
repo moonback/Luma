@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, Command, Fixture, PatchView, Profile, ShowInfo, Snapshot } from "./types";
+import type { AddFixtures, ArtNode, Command, MidiPorts, MidiStatus, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -20,6 +20,14 @@ export interface EngineLink {
   patchUpdate(fixture: Fixture): Promise<PatchView>;
   patchSetGroups(fixtureId: string, groupIds: string[]): Promise<PatchView>;
   patchDelete(ids: string[]): Promise<PatchView>;
+  outputState(): Promise<OutputState>;
+  outputPorts(): Promise<PortInfo[]>;
+  outputConnect(choice: OutputChoice): Promise<OutputState>;
+  artnetDiscover(also: string[]): Promise<ArtNode[]>;
+  midiPorts(): Promise<MidiPorts>;
+  midiConnect(input: string, output: string): Promise<MidiStatus>;
+  midiDisconnect(): Promise<void>;
+  midiStatus(): Promise<MidiStatus | null>;
 }
 
 const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
@@ -58,6 +66,14 @@ async function tauriLink(): Promise<EngineLink> {
     patchUpdate: (fixture) => invoke("patch_update_fixture", { fixture }),
     patchSetGroups: (fixtureId, groupIds) => invoke("patch_set_groups", { fixtureId, groupIds }),
     patchDelete: (ids) => invoke("patch_delete", { ids }),
+    outputState: () => invoke("output_state"),
+    outputPorts: () => invoke("output_ports"),
+    outputConnect: (choice) => invoke("output_connect", { choice }),
+    artnetDiscover: (also) => invoke("artnet_discover", { also }),
+    midiPorts: () => invoke("midi_ports"),
+    midiConnect: (input, output) => invoke("midi_connect", { input, output }),
+    midiDisconnect: () => invoke("midi_disconnect"),
+    midiStatus: () => invoke("midi_status"),
   };
 }
 
