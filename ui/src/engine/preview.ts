@@ -108,7 +108,7 @@ export function browserPreviewLink(): EngineLink {
     libraryImportQxf: async () => { throw new Error(NOT_HERE); },
     async patchAdd(req: AddFixtures) {
       record();
-      const p = PROFILES.find((x) => x.id === req.profile_id)!;
+      const p = req.profile ?? PROFILES.find((x) => x.id === req.profile_id)!;
       const fp = p.modes[0].channels.length;
       const used = patch.fixtures.filter((f) => f.universe === req.universe).map((f) => f.address + f.footprint);
       const start = req.address ?? Math.max(1, ...used);
