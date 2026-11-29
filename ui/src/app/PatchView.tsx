@@ -28,12 +28,20 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
 
   useEffect(() => {
     const query = profileQuery.trim();
-    if (!query) return;
     let active = true;
+    if (!query) {
+      void link.profiles().then((items) => { if (active) setProfiles(items); });
+      setLibraryBusy(false);
+      return () => { active = false; };
+    }
     setLibraryBusy(true);
     const timer = window.setTimeout(() => {
       void link.librarySearch(query, 100)
-        .then((items) => { if (active) setProfiles(items); })
+        .then((items) => {
+          if (!active) return;
+          setProfiles(items);
+          if (items.length && !items.some((p) => p.id === profileId)) setProfileId(items[0].id);
+        })
         .catch(() => { if (active) setProfiles([]); })
         .finally(() => { if (active) setLibraryBusy(false); });
     }, 180);
