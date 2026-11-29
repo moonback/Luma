@@ -74,6 +74,17 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
     else setView({ ...view }); // erreur : on réaffiche les valeurs du show
   };
 
+  const importQxf = async (file: File | undefined) => {
+    if (!file) return;
+    const xml = await file.text();
+    const imported = await run(link.libraryImportQxf(xml), "Profil QXF importé dans la bibliothèque");
+    if (imported) {
+      setProfileQuery("");
+      setProfiles(await link.librarySearch(imported.model, 100));
+      setProfileId(imported.id);
+    }
+  };
+
   const add = async () => {
     const v = await run(
       link.patchAdd({
@@ -150,6 +161,16 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
               maxLength={60}
               placeholder={profile?.model}
               className="h-8 w-40 rounded-sm border border-border-input bg-surface-3 px-2 text-sm text-text"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Importer QXF
+            <input
+              type="file"
+              accept=".qxf,application/xml,text/xml"
+              aria-label="Importer un profil QLC+ QXF"
+              className="max-w-40 text-xs file:mr-2 file:rounded-sm file:border file:border-border-input file:bg-surface-3 file:px-2 file:py-1 file:text-text"
+              onChange={(e) => { void importQxf(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}
             />
           </label>
           <Button type="submit" variant="primary" icon={<Plus size={16} />}>
