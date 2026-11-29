@@ -85,8 +85,11 @@ pub enum EditOp {
     ReplacePatch { before: Patch, after: Patch },
 }
 
+#[derive(Deserialize, Clone, Debug)]
 pub struct AddFixtures {
     pub profile_id: String,
+    #[serde(default)]
+    pub profile: Option<Profile>,
     pub mode_name: Option<String>,
     pub count: u16,
     pub universe: u8,
@@ -473,9 +476,8 @@ impl App {
             return Err("nombre de projecteurs entre 1 et 64".into());
         }
         let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
-        let profile = patch
-            .profile(&req.profile_id)
-            .cloned()
+        let profile = req.profile.filter(|p| p.id == req.profile_id)
+            .or_else(|| patch.profile(&req.profile_id).cloned())
             .or_else(|| builtin_profiles().into_iter().find(|p| p.id == req.profile_id))
             .ok_or_else(|| format!("profil inconnu : {}", req.profile_id))?;
         let mode = match &req.mode_name {
