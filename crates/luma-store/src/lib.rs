@@ -14,6 +14,10 @@ const SCHEMA: &str = include_str!("../../../replica/schema.sql");
 pub const SCHEMA_VERSION: i64 = 1;
 pub const EXTENSION: &str = "lumashow";
 
+pub mod library;
+pub mod qxf;
+pub mod ofl;
+
 #[derive(Debug)]
 pub enum StoreError {
     Sql(rusqlite::Error),
@@ -169,14 +173,19 @@ impl ShowStore {
     pub fn load_patch(&self) -> Result<Patch> {
         let mut profiles = Vec::new();
         let mut st = self.conn.prepare(
-            "SELECT id, manufacturer, model, kind, modes, source, source_license FROM profiles ORDER BY manufacturer, model",
+            "SELECT id, manufacturer, model, kind, modes, wheels, source, source_license FROM profiles ORDER BY manufacturer, model",
         )?;
         let rows = st.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, String>(4)?, r.get(5)?, r.get(6)?))
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get(6)?, r.get(7)?))
         })?;
         for row in rows {
-            let (id, manufacturer, model, kind, modes, source, source_license) = row?;
-            profiles.push(Profile { id, manufacturer, model, kind, modes: serde_json::from_str(&modes)?, source, source_license });
+            let (id, manufacturer, model, kind, modes, wheels, source, source_license) = row?;
+            profiles.push(Profile {
+                id, manufacturer, model, kind,
+                modes: serde_json::from_str(&modes)?,
+                wheels: serde_json::from_str(&wheels)?,
+                source, source_license,
+            });
         }
 
         let mut st = self.conn.prepare(
@@ -220,12 +229,12 @@ impl ShowStore {
         let tx = self.conn.transaction()?;
         for p in &patch.profiles {
             tx.execute(
-                "INSERT INTO profiles(id, manufacturer, model, kind, modes, source, source_license)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO profiles(id, manufacturer, model, kind, modes, wheels, source, source_license)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET manufacturer=excluded.manufacturer, model=excluded.model, kind=excluded.kind,
-                   modes=excluded.modes, source=excluded.source, source_license=excluded.source_license,
+                   modes=excluded.modes, wheels=excluded.wheels, source=excluded.source, source_license=excluded.source_license,
                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-                params![p.id, p.manufacturer, p.model, p.kind, serde_json::to_string(&p.modes)?, p.source, p.source_license],
+                params![p.id, p.manufacturer, p.model, p.kind, serde_json::to_string(&p.modes)?, serde_json::to_string(&p.wheels)?, p.source, p.source_license],
             )?;
         }
         // patch_order et sort_order sont UNIQUE : on décale d'abord pour éviter les collisions pendant la réécriture.
@@ -355,6 +364,29 @@ mod tests {
             .collect();
         groups[0].members = fixtures.iter().map(|f| f.id.clone()).collect();
         Patch { profiles: vec![rgb], fixtures, groups }
+    }
+
+    #[test]
+    fn advanced_profile_metadata_roundtrips_in_show_database() {
+        let mut patch = sample();
+        let profile = &mut patch.profiles[0];
+        profile.modes[0].channels[0].ranges.push(luma_model::ChannelRange {
+            from: 0,
+            to: 15,
+            name: "Noir".into(),
+        });
+        profile.wheels.insert(
+            "color".into(),
+            vec![luma_model::WheelSlot {
+                name: "Rouge".into(),
+                color: Some(luma_model::Rgb::new(255, 0, 0)),
+                from: 16,
+                to: 31,
+            }],
+        );
+        let mut store = ShowStore::new("Profil avancé").unwrap();
+        store.save_patch(&patch).unwrap();
+        assert_eq!(store.load_patch().unwrap(), patch);
     }
 
     #[test]

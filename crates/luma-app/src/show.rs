@@ -80,8 +80,15 @@ pub struct PatchView {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+pub enum EditOp {
+    ReplacePatch { before: Patch, after: Patch },
+}
+
+#[derive(Deserialize, Clone, Debug)]
 pub struct AddFixtures {
     pub profile_id: String,
+    #[serde(default)]
+    pub profile: Option<Profile>,
     pub mode_name: Option<String>,
     pub count: u16,
     pub universe: u8,
@@ -102,6 +109,8 @@ pub struct App {
     recovery_dir: Option<PathBuf>,
     /// Une copie attend la décision de l'utilisateur : pas d'autosave tant qu'elle n'est pas traitée.
     recovery_pending: bool,
+    undo_stack: Vec<EditOp>,
+    redo_stack: Vec<EditOp>,
 }
 
 impl App {
@@ -123,6 +132,8 @@ impl App {
             midi: None,
             recovery_dir: None,
             recovery_pending: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         })
     }
 
@@ -371,6 +382,8 @@ impl App {
     }
 
     pub fn new_show(&mut self) -> Result<ShowInfo, String> {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.store = ShowStore::new("Nouveau show").map_err(|e| e.to_string())?;
         self.reload_engine()?;
         self.recovery_discard();
@@ -379,7 +392,10 @@ impl App {
 
     pub fn open_show(&mut self, path: &Path) -> Result<ShowInfo, String> {
         // En cas d'échec, l'ancien show reste ouvert.
-        self.store = ShowStore::open(path).map_err(|e| e.to_string())?;
+        let next = ShowStore::open(path).map_err(|e| e.to_string())?;
+        self.store = next;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.reload_engine()?;
         self.recovery_discard();
         Ok(self.info())
@@ -408,7 +424,7 @@ impl App {
     }
 
     /// Valide, enregistre dans le show, puis envoie au moteur. En cas d'erreur, rien ne change.
-    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+    fn apply_patch(&mut self, patch: Patch) -> Result<PatchView, String> {
         patch.validate().map_err(|e| e.to_string())?;
         self.store.save_patch(&patch).map_err(|e| e.to_string())?;
         self.engine.send(Command::SetPatch { patch }).map_err(|e| e.0)?;
@@ -418,14 +434,49 @@ impl App {
         self.patch()
     }
 
+    /// Une opération d'édition conserve les états avant/après ; l'historique est borné à 100 actions.
+    fn commit(&mut self, patch: Patch) -> Result<PatchView, String> {
+        patch.validate().map_err(|e| e.to_string())?;
+        let before = self.store.load_patch().map_err(|e| e.to_string())?;
+        if before == patch { return self.patch(); }
+        let view = self.apply_patch(patch.clone())?;
+        self.undo_stack.push(EditOp::ReplacePatch { before, after: patch });
+        if self.undo_stack.len() > 100 { self.undo_stack.remove(0); }
+        self.redo_stack.clear();
+        Ok(view)
+    }
+
+    pub fn patch_undo(&mut self) -> Result<PatchView, String> {
+        let op = self.undo_stack.pop().ok_or("aucune modification à annuler")?;
+        match op {
+            EditOp::ReplacePatch { before, after } => {
+                match self.apply_patch(before.clone()) {
+                    Ok(view) => { self.redo_stack.push(EditOp::ReplacePatch { before, after }); Ok(view) }
+                    Err(e) => { self.undo_stack.push(EditOp::ReplacePatch { before, after }); Err(e) }
+                }
+            }
+        }
+    }
+
+    pub fn patch_redo(&mut self) -> Result<PatchView, String> {
+        let op = self.redo_stack.pop().ok_or("aucune modification à rétablir")?;
+        match op {
+            EditOp::ReplacePatch { before, after } => {
+                match self.apply_patch(after.clone()) {
+                    Ok(view) => { self.undo_stack.push(EditOp::ReplacePatch { before, after }); Ok(view) }
+                    Err(e) => { self.redo_stack.push(EditOp::ReplacePatch { before, after }); Err(e) }
+                }
+            }
+        }
+    }
+
     pub fn add_fixtures(&mut self, req: AddFixtures) -> Result<PatchView, String> {
         if !(1..=64).contains(&req.count) {
             return Err("nombre de projecteurs entre 1 et 64".into());
         }
         let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
-        let profile = patch
-            .profile(&req.profile_id)
-            .cloned()
+        let profile = req.profile.filter(|p| p.id == req.profile_id)
+            .or_else(|| patch.profile(&req.profile_id).cloned())
             .or_else(|| builtin_profiles().into_iter().find(|p| p.id == req.profile_id))
             .ok_or_else(|| format!("profil inconnu : {}", req.profile_id))?;
         let mode = match &req.mode_name {
@@ -592,6 +643,28 @@ mod tests {
         let info = app.open_show(&file).unwrap();
         assert_eq!(info.name, "Mon concert");
         assert_eq!(app.patch().unwrap().patch.fixtures.len(), 4);
+    }
+
+    #[test]
+    fn patch_undo_redo_restores_full_patch_state() {
+        let mut app = App::start(None).unwrap();
+        let initial = app.patch().unwrap().patch;
+        let added = add(&mut app, 2, "grp-A");
+        assert_eq!(added.patch.fixtures.len(), 2);
+
+        let undone = app.patch_undo().unwrap();
+        assert_eq!(undone.patch.fixtures.len(), initial.fixtures.len());
+        assert!(undone.patch.groups.iter().all(|g| g.members.is_empty()));
+
+        let redone = app.patch_redo().unwrap();
+        assert_eq!(redone.patch.fixtures.len(), 2);
+        assert_eq!(redone.patch.groups.iter().find(|g| g.id == "grp-A").unwrap().members.len(), 2);
+
+        assert!(app.patch_redo().is_err());
+        let id = redone.patch.fixtures[0].id.clone();
+        app.delete_fixtures(&[id]).unwrap();
+        assert_eq!(app.patch().unwrap().patch.fixtures.len(), 1);
+        assert_eq!(app.patch_undo().unwrap().patch.fixtures.len(), 2);
     }
 
     #[test]

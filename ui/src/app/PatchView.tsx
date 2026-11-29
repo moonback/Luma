@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Plus, Trash2, TriangleAlert, Undo2, Redo2 } from "lucide-react";
 import { Button, IconButton, Toggle } from "../components/Button";
 import { NumberField, Select } from "../components/Controls";
 import type { EngineLink } from "../engine/link";
@@ -11,6 +11,8 @@ type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
 /** Patch réduit (S09 + S11) : ajouter des projecteurs génériques, adresses, univers, groupes, placement. */
 export function PatchView({ link, view, setView, snap, run }: { link: EngineLink; view: PV; setView: (v: PV) => void; snap: Snapshot | null; run: Run }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profileQuery, setProfileQuery] = useState("");
+  const [libraryBusy, setLibraryBusy] = useState(false);
   const [profileId, setProfileId] = useState("generic-rgb");
   const [count, setCount] = useState(4);
   const [universe, setUniverse] = useState("1");
@@ -21,8 +23,45 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   const [selected, setSelected] = useState<string | null>(null);
 
   useEffect(() => {
-    void link.profiles().then(setProfiles);
+    void link.librarySearch("", 100).then(setProfiles);
   }, [link]);
+
+  useEffect(() => {
+    const query = profileQuery.trim();
+    let active = true;
+    if (!query) {
+      void link.librarySearch("", 100).then((items) => { if (active) setProfiles(items); });
+      setLibraryBusy(false);
+      return () => { active = false; };
+    }
+    setLibraryBusy(true);
+    const timer = window.setTimeout(() => {
+      void link.librarySearch(query, 100)
+        .then((items) => {
+          if (!active) return;
+          setProfiles(items);
+          if (items.length && !items.some((p) => p.id === profileId)) setProfileId(items[0].id);
+        })
+        .catch(() => { if (active) setProfiles([]); })
+        .finally(() => { if (active) setLibraryBusy(false); });
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [link, profileQuery, profileId]);
+
+  const undo = async () => { const v = await run(link.patchUndo()); if (v) setView(v); };
+  const redo = async () => { const v = await run(link.patchRedo()); if (v) setView(v); };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable) return;
+      if (event.key.toLowerCase() === "z" && !event.shiftKey) { event.preventDefault(); void undo(); }
+      else if (event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey)) { event.preventDefault(); void redo(); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [link, setView, view]);
 
   const { patch, overlaps } = view;
   const overlapIds = new Set(overlaps.flat());
@@ -35,10 +74,36 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
     else setView({ ...view }); // erreur : on réaffiche les valeurs du show
   };
 
+  const importQxf = async (file: File | undefined) => {
+    if (!file) return;
+    const xml = await file.text();
+    const imported = await run(link.libraryImportQxf(xml), "Profil QXF importé dans la bibliothèque");
+    if (imported) {
+      setProfileQuery(imported.model);
+      setProfiles(await link.librarySearch(imported.model, 100));
+      setProfileId(imported.id);
+    }
+  };
+
+  const importOfl = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const documents = await Promise.all(Array.from(files).map((file) => file.text()));
+    const imported = await run(
+      link.libraryImportOflBatch(documents),
+      `${documents.length} profil${documents.length > 1 ? "s" : ""} OFL importé${documents.length > 1 ? "s" : ""}`,
+    );
+    if (imported?.length) {
+      setProfileQuery("");
+      setProfiles(await link.librarySearch(imported[0].model, 100));
+      setProfileId(imported[0].id);
+    }
+  };
+
   const add = async () => {
     const v = await run(
       link.patchAdd({
         profile_id: profileId,
+        profile: profile ?? null,
         mode_name: null,
         count,
         universe: Number(universe),
@@ -61,6 +126,18 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
             void add();
           }}
         >
+          <IconButton label="Annuler (Ctrl+Z)" icon={<Undo2 size={16} />} onClick={() => void undo()} />
+          <IconButton label="Rétablir (Ctrl+Y)" icon={<Redo2 size={16} />} onClick={() => void redo()} />
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Rechercher dans la bibliothèque
+            <input
+              value={profileQuery}
+              onChange={(e) => setProfileQuery(e.target.value)}
+              placeholder="Fabricant ou modèle…"
+              className="h-8 w-44 rounded-sm border border-border-input bg-surface-3 px-2 text-sm text-text"
+            />
+            {libraryBusy && <span className="text-[10px]">Recherche…</span>}
+          </label>
           <Select
             label="Modèle"
             value={profileId}
@@ -99,6 +176,27 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
               maxLength={60}
               placeholder={profile?.model}
               className="h-8 w-40 rounded-sm border border-border-input bg-surface-3 px-2 text-sm text-text"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Importer QXF
+            <input
+              type="file"
+              accept=".qxf,application/xml,text/xml"
+              aria-label="Importer un profil QLC+ QXF"
+              className="max-w-40 text-xs file:mr-2 file:rounded-sm file:border file:border-border-input file:bg-surface-3 file:px-2 file:py-1 file:text-text"
+              onChange={(e) => { void importQxf(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Importer OFL JSON
+            <input
+              type="file"
+              accept=".json,application/json"
+              multiple
+              aria-label="Importer un ou plusieurs profils Open Fixture Library JSON"
+              className="max-w-40 text-xs file:mr-2 file:rounded-sm file:border file:border-border-input file:bg-surface-3 file:px-2 file:py-1 file:text-text"
+              onChange={(e) => { void importOfl(e.currentTarget.files); e.currentTarget.value = ""; }}
             />
           </label>
           <Button type="submit" variant="primary" icon={<Plus size={16} />}>

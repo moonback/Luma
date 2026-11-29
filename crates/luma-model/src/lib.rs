@@ -27,12 +27,36 @@ pub enum Attr {
     Special,
 }
 
+/// Plage DMX interprétée d'un canal (bornes inclusives).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ChannelRange {
+    pub from: u8,
+    pub to: u8,
+    pub name: String,
+}
+
+/// Entrée d'une roue indexée (couleur, gobo, prisme, etc.).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct WheelSlot {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    pub from: u8,
+    pub to: u8,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ChannelDef {
     pub attr: Attr,
     pub name: String,
     #[serde(default)]
     pub default: u8,
+    /// Plages fonctionnelles DMX, bornes inclusives.
+    #[serde(default)]
+    pub ranges: Vec<ChannelRange>,
+    /// Nom du canal grossier associé à ce canal fin 16 bits.
+    #[serde(default)]
+    pub fine_of: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -48,6 +72,9 @@ pub struct Profile {
     pub model: String,
     pub kind: String,
     pub modes: Vec<Mode>,
+    /// Roues indexées, par type ("color", "gobo", "prism", …).
+    #[serde(default)]
+    pub wheels: std::collections::BTreeMap<String, Vec<WheelSlot>>,
     pub source: String,
     pub source_license: Option<String>,
 }
@@ -306,7 +333,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 fn ch(attr: Attr, name: &str) -> ChannelDef {
-    ChannelDef { attr, name: name.into(), default: 0 }
+    ChannelDef { attr, name: name.into(), default: 0, ranges: vec![], fine_of: None }
 }
 
 /// Profils génériques écrits pour Luma (pas issus d'une bibliothèque tierce).
@@ -317,6 +344,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
         model: model.into(),
         kind: kind.into(),
         modes,
+        wheels: std::collections::BTreeMap::new(),
         source: "user".into(),
         source_license: None,
     };
@@ -395,6 +423,30 @@ mod tests {
         assert!(matches!(patch(vec![fx("a", "generic-rgb", "3 canaux", 1, 511, 3)]).validate(), Err(PatchError::Overflow { .. })));
         assert!(matches!(patch(vec![fx("a", "generic-rgb", "3 canaux", 1, 1, 4)]).validate(), Err(PatchError::FootprintMismatch { .. })));
         assert!(matches!(patch(vec![fx("a", "nope", "3 canaux", 1, 1, 3)]).validate(), Err(PatchError::UnknownProfile { .. })));
+    }
+
+    #[test]
+    fn legacy_channel_json_gets_empty_advanced_metadata() {
+        let channel: ChannelDef = serde_json::from_str(r#"{"attr":"dimmer","name":"Intensité","default":0}"#).unwrap();
+        assert!(channel.ranges.is_empty());
+        assert_eq!(channel.fine_of, None);
+    }
+
+    #[test]
+    fn channel_ranges_and_wheel_slots_are_serializable() {
+        let channel = ChannelDef {
+            attr: Attr::Strobe,
+            name: "Strobe".into(),
+            default: 0,
+            ranges: vec![ChannelRange { from: 0, to: 15, name: "Ouvert".into() }],
+            fine_of: None,
+        };
+        let encoded = serde_json::to_string(&channel).unwrap();
+        let decoded: ChannelDef = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, channel);
+        let slot = WheelSlot { name: "Rouge".into(), color: Some(Rgb::new(255, 0, 0)), from: 16, to: 31 };
+        let encoded = serde_json::to_string(&slot).unwrap();
+        assert_eq!(serde_json::from_str::<WheelSlot>(&encoded).unwrap(), slot);
     }
 
     #[test]

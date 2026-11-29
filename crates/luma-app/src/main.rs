@@ -5,7 +5,8 @@ mod show;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
-use luma_model::{Fixture, MemBehavior, Memory, Profile};
+use luma_model::{builtin_profiles, Fixture, MemBehavior, Memory, Profile};
+use luma_store::library::FixtureLibrary;
 use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
@@ -23,6 +24,7 @@ struct AppState {
     app: Mutex<App>,
     subs: Mutex<HashMap<u32, Arc<AtomicBool>>>,
     next_sub: AtomicU32,
+    library: Mutex<FixtureLibrary>,
 }
 
 type Res<T> = Result<T, String>;
@@ -102,6 +104,43 @@ fn profiles_list(state: State<AppState>) -> Res<Vec<Profile>> {
 }
 
 #[tauri::command]
+fn library_search(state: State<AppState>, query: String, limit: Option<usize>) -> Res<Vec<Profile>> {
+    state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?
+        .search(&query, limit.unwrap_or(50)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn library_import_profile(state: State<AppState>, profile: Profile) -> Res<Profile> {
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    library.upsert_profile(&profile).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+fn library_import_qxf(state: State<AppState>, xml: String) -> Res<Profile> {
+    let profile = luma_store::qxf::parse_qxf(&xml)?;
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    library.upsert_profile(&profile).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+fn library_import_ofl(state: State<AppState>, json: String) -> Res<Profile> {
+    let profile = luma_store::ofl::parse_ofl(&json)?;
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    library.upsert_profile(&profile).map_err(|e| e.to_string())?;
+    Ok(profile)
+}
+
+#[tauri::command]
+fn library_import_ofl_batch(state: State<AppState>, documents: Vec<String>) -> Res<Vec<Profile>> {
+    let profiles = documents.iter().map(|json| luma_store::ofl::parse_ofl(json)).collect::<Result<Vec<_>, _>>()?;
+    let mut library = state.library.lock().map_err(|_| "bibliothèque indisponible".to_string())?;
+    for profile in &profiles { library.upsert_profile(profile).map_err(|e| e.to_string())?; }
+    Ok(profiles)
+}
+
+#[tauri::command]
 fn patch_add(state: State<AppState>, req: AddFixtures) -> Res<PatchView> {
     lock(&state)?.add_fixtures(req)
 }
@@ -119,6 +158,16 @@ fn patch_set_groups(state: State<AppState>, fixture_id: String, group_ids: Vec<S
 #[tauri::command]
 fn patch_delete(state: State<AppState>, ids: Vec<String>) -> Res<PatchView> {
     lock(&state)?.delete_fixtures(&ids)
+}
+
+#[tauri::command]
+fn patch_undo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.patch_undo()
+}
+
+#[tauri::command]
+fn patch_redo(state: State<AppState>) -> Res<PatchView> {
+    lock(&state)?.patch_redo()
 }
 
 #[tauri::command]
@@ -213,6 +262,13 @@ fn memory_delete(state: State<AppState>, page: u8, col: u8, row: u8) -> Res<Vec<
 }
 
 fn main() {
+    let data_root = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let mut library = FixtureLibrary::open(&data_root.join("Luma").join("library.db"))
+        .expect("ouverture de la bibliothèque de projecteurs");
+    for profile in builtin_profiles() {
+        library.upsert_profile(&profile).expect("initialisation des profils intégrés");
+    }
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -224,7 +280,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1) })
+        .manage(AppState { app: Mutex::new(app), subs: Mutex::new(HashMap::new()), next_sub: AtomicU32::new(1), library: Mutex::new(library) })
         // Fermer avec un show non enregistré : on demande avant de perdre le travail.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -260,10 +316,17 @@ fn main() {
             show_save,
             patch_get,
             profiles_list,
+            library_search,
+            library_import_profile,
+            library_import_qxf,
+            library_import_ofl,
+            library_import_ofl_batch,
             patch_add,
             patch_update_fixture,
             patch_set_groups,
             patch_delete,
+            patch_undo,
+            patch_redo,
             output_state,
             output_ports,
             output_connect,

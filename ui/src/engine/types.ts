@@ -52,9 +52,11 @@ export type Attr =
   | "dimmer" | "red" | "green" | "blue" | "white" | "amber" | "uv" | "strobe"
   | "pan" | "pan_fine" | "tilt" | "tilt_fine" | "special";
 
+export interface ChannelRange { from: number; to: number; name: string }
+export interface WheelSlot { name: string; color: Hex | null; from: number; to: number }
 export interface Mode {
   name: string;
-  channels: { attr: Attr; name: string; default: number }[];
+  channels: { attr: Attr; name: string; default: number; ranges?: ChannelRange[]; fine_of?: string | null }[];
 }
 export interface Profile {
   id: string;
@@ -62,6 +64,7 @@ export interface Profile {
   model: string;
   kind: string;
   modes: Mode[];
+  wheels?: Record<string, WheelSlot[]>;
   source: string;
   source_license: string | null;
 }
@@ -101,6 +104,7 @@ export interface ShowInfo {
 }
 export interface AddFixtures {
   profile_id: string;
+  profile?: Profile | null;
   mode_name: string | null;
   count: number;
   universe: number;

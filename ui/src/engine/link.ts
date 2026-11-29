@@ -16,10 +16,17 @@ export interface EngineLink {
   pickSavePath(suggested: string): Promise<string | null>;
   patchGet(): Promise<PatchView>;
   profiles(): Promise<Profile[]>;
+  librarySearch(query: string, limit?: number): Promise<Profile[]>;
+  libraryImportProfile(profile: Profile): Promise<Profile>;
+  libraryImportQxf(xml: string): Promise<Profile>;
+  libraryImportOfl(json: string): Promise<Profile>;
+  libraryImportOflBatch(documents: string[]): Promise<Profile[]>;
   patchAdd(req: AddFixtures): Promise<PatchView>;
   patchUpdate(fixture: Fixture): Promise<PatchView>;
   patchSetGroups(fixtureId: string, groupIds: string[]): Promise<PatchView>;
   patchDelete(ids: string[]): Promise<PatchView>;
+  patchUndo(): Promise<PatchView>;
+  patchRedo(): Promise<PatchView>;
   outputState(): Promise<OutputState>;
   outputPorts(): Promise<PortInfo[]>;
   outputConnect(choice: OutputChoice): Promise<OutputState>;
@@ -68,10 +75,17 @@ async function tauriLink(): Promise<EngineLink> {
     pickSavePath: async (suggested) => await dialog.save({ defaultPath: `${suggested}.lumashow`, filters: FILTER }),
     patchGet: () => invoke("patch_get"),
     profiles: () => invoke("profiles_list"),
+    librarySearch: (query, limit = 50) => invoke("library_search", { query, limit }),
+    libraryImportProfile: (profile) => invoke("library_import_profile", { profile }),
+    libraryImportQxf: (xml) => invoke("library_import_qxf", { xml }),
+    libraryImportOfl: (json) => invoke("library_import_ofl", { json }),
+    libraryImportOflBatch: (documents) => invoke("library_import_ofl_batch", { documents }),
     patchAdd: (req) => invoke("patch_add", { req }),
     patchUpdate: (fixture) => invoke("patch_update_fixture", { fixture }),
     patchSetGroups: (fixtureId, groupIds) => invoke("patch_set_groups", { fixtureId, groupIds }),
     patchDelete: (ids) => invoke("patch_delete", { ids }),
+    patchUndo: () => invoke("patch_undo"),
+    patchRedo: () => invoke("patch_redo"),
     outputState: () => invoke("output_state"),
     outputPorts: () => invoke("output_ports"),
     outputConnect: (choice) => invoke("output_connect", { choice }),
