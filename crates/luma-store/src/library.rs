@@ -158,8 +158,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_returns_no_results() {
+    fn zero_limit_returns_no_results() {
         let library = FixtureLibrary::in_memory().unwrap();
-        assert!(library.search("   ", 10).unwrap().is_empty());
+        assert!(library.search("fixture", 0).unwrap().is_empty());
     }
 }
