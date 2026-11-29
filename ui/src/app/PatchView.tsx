@@ -11,6 +11,8 @@ type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
 /** Patch réduit (S09 + S11) : ajouter des projecteurs génériques, adresses, univers, groupes, placement. */
 export function PatchView({ link, view, setView, snap, run }: { link: EngineLink; view: PV; setView: (v: PV) => void; snap: Snapshot | null; run: Run }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profileQuery, setProfileQuery] = useState("");
+  const [libraryBusy, setLibraryBusy] = useState(false);
   const [profileId, setProfileId] = useState("generic-rgb");
   const [count, setCount] = useState(4);
   const [universe, setUniverse] = useState("1");
@@ -23,6 +25,20 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
   useEffect(() => {
     void link.profiles().then(setProfiles);
   }, [link]);
+
+  useEffect(() => {
+    const query = profileQuery.trim();
+    if (!query) return;
+    let active = true;
+    setLibraryBusy(true);
+    const timer = window.setTimeout(() => {
+      void link.librarySearch(query, 100)
+        .then((items) => { if (active) setProfiles(items); })
+        .catch(() => { if (active) setProfiles([]); })
+        .finally(() => { if (active) setLibraryBusy(false); });
+    }, 180);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [link, profileQuery]);
 
   const undo = async () => { const v = await run(link.patchUndo()); if (v) setView(v); };
   const redo = async () => { const v = await run(link.patchRedo()); if (v) setView(v); };
@@ -78,6 +94,16 @@ export function PatchView({ link, view, setView, snap, run }: { link: EngineLink
         >
           <IconButton label="Annuler (Ctrl+Z)" icon={<Undo2 size={16} />} onClick={() => void undo()} />
           <IconButton label="Rétablir (Ctrl+Y)" icon={<Redo2 size={16} />} onClick={() => void redo()} />
+          <label className="flex flex-col gap-1 text-xs text-text-muted">
+            Rechercher dans la bibliothèque
+            <input
+              value={profileQuery}
+              onChange={(e) => setProfileQuery(e.target.value)}
+              placeholder="Fabricant ou modèle…"
+              className="h-8 w-44 rounded-sm border border-border-input bg-surface-3 px-2 text-sm text-text"
+            />
+            {libraryBusy && <span className="text-[10px]">Recherche…</span>}
+          </label>
           <Select
             label="Modèle"
             value={profileId}
