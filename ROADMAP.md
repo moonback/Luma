@@ -39,12 +39,23 @@ Mise à jour : 30 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | 5. Mémoires | REC, mémoires partielles, interrupteur, flash, flash solo, fondus, fader et mute de colonne | 29/11/2026 |
 | 7. Bibliothèque et patch (1re partie) | « Mes projecteurs », import QLC+ `.qxf`, multi-modes, 16 bits, roue de couleurs, réglages lyre, annuler/rétablir, multi-sélection, dupliquer, groupes G/H, export/import `.lumapatch` | 29/11/2026 |
 | 7. Bibliothèque et patch (2e partie) | éditeur de profil manuel, plage utile, RGBA, tri, assistant de nouveau patch, patch de démonstration, export CSV, plan 2D multi-sélection (rectangle, Ctrl+A, flèches), alignement et répartition | 29/11/2026 |
+| 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
+| 8. Effets et lyres (2e partie) | grouper et départ, pendule et carré, symétrie SYM, couche 7 (FLASH, FLASH KILL), bouton multifonction, menu mémoire (renommer, couleur, déplacer) | 29/11/2026 |
 | 10. Player audio (1re partie) | crate `luma-audio` (symphonia + cpal), playlist dans le show, pauses fixes ou indéfinies, enchaînement automatique, volume par média et général, boucle, fondus, chemins relatifs et « Localiser », écran Playlist | 30/11/2026 |
 | 11. Timeline et REC Lumière | couche 2 du moteur sur l'horloge du lecteur, éditeur canvas (pistes groupe, projecteur, effets ; forme d'onde et temps), 7 types de blocs, fondus et interpolations, déplacer, étirer, couper, copier, verrouiller, peinture, zoom à la ms, annuler/rétablir, REC Lumière à passes multiples, override manuel, export/import `.lumaseq` | 30/11/2026 |
 | 12. Analyse audio, IA lumière et Live | FFT par bandes, RMS, onsets, BPM 40–200, sections ; loopback WASAPI (V1 vérifiée), entrée micro/ligne, MIDI Clock ; couche 3 (IA par règles), réglages par média, 6 effets DROP, plafonds par groupe ; mode Live Musical/Ambiance/Manuel ; génération automatique d'une séquence | 30/11/2026 |
-| 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
 
 ---
+
+## Prochaine étape recommandée
+
+Avant d'ouvrir un nouveau lot, **un essai d'une heure dans l'application de bureau avec de vrais morceaux** :
+1. ajouter 2 ou 3 morceaux de styles différents à la playlist ;
+2. ouvrir la Timeline : vérifier que le BPM, les temps et les sections tombent juste à l'oreille ;
+3. générer une séquence, l'éditer, la jouer ; faire une passe REC ;
+4. passer un morceau en mode IA, puis essayer le mode Live sur le son de l'ordinateur.
+
+Les seuils de l'analyse (sections, onsets) n'ont été réglés que sur des signaux synthétiques : c'est le point le plus susceptible de demander des retouches. Ensuite, dès qu'un équipement est disponible, le lot 6.
 
 ## Prochains lots (ordre recommandé)
 
@@ -252,15 +263,15 @@ Elles viennent de [`replica/architecture.md`](replica/architecture.md) § 12.
 | sujet | pourquoi | quand |
 | --- | --- | --- |
 | Aiguillage Art-Net stocké par machine | il devrait suivre le show (table `output_routes`) | lot 9 |
-| Disposition de la surface fixe | rôle des colonnes non éditable ; G et H restent hors surface en attendant | 2e partie du lot 8 |
-| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta). Reporté deux fois : les deux parties du lot 7 n'en ont pas eu besoin | avant le lot 14 (API publique) |
+| Disposition de la surface fixe | rôle des colonnes non éditable ; G et H restent hors surface en attendant | lot dédié à la surface (S23), colonnes FX et POS |
+| Types TypeScript écrits à la main | risque d'écart avec Rust : les générer (ts-rs / specta). Les lots 11 et 12 ont ajouté une vingtaine de types (séquences, analyse, Live) : le risque grandit | avant le lot 14 (API publique), au plus tard |
 | Proportion d'ambre fixe (2 R : 1 V) | à calibrer par profil si un ambre réel s'en écarte | lot 6 (essai matériel) |
-| Aperçu navigateur qui recopie les effets d'usine (noms seulement) | il ne simule pas la couche 6 ; la vérité reste le moteur Rust | quand l'aperçu gênera |
+| Aperçu navigateur simplifié | il ne simule ni la couche 6 (effets) ni la lecture, le REC ou le Live ; son analyse et sa génération de séquence sont factices ; la vérité reste le moteur Rust | quand l'aperçu gênera |
 | Annuler/rétablir par copie du patch entier | simple et sûr ; à remplacer par des `EditOp` si les patchs dépassent quelques centaines de machines | si besoin |
 | TAP daté au tick (25 ms) | moyenne sur 4 intervalles ; passer un horodatage dans la commande si l'écart s'entend | si besoin |
 | Instantanés JSON à 30 Hz | à passer en binaire si le profilage le montre | lot 13 |
 | Identifiants horodatés | passer en UUID v7 avant toute fusion de shows (l'import de patch actuel remplace, il ne fusionne pas) | avant la fusion de shows |
-| Couleurs brutes dans quelques composants | ajouter un jeton `scrim` (règle « jetons uniquement ») | 2e partie du lot 8 |
+| Couleurs brutes dans quelques composants | ajouter un jeton `scrim` (règle « jetons uniquement ») ; la timeline a aussi ses teintes de sections en dur | prochain passage sur le design system |
 | Fil de flux éventuellement orphelin après un rechargement brutal de l'interface | sans gravité, à nettoyer | lot 10 |
 | Analyse audio en mémoire | recalculée à chaque session (quelques secondes par morceau) ; à écrire dans `media_analysis` | quand l'attente gênera |
 | Override sans fondu de retour | la timeline reprend la main d'un coup au bloc suivant | si besoin en spectacle |
