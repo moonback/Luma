@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cable, FolderOpen, ListMusic, Save, SlidersVertical, Sparkles, Spline } from "lucide-react";
+import { AudioLines, Cable, FolderOpen, GanttChart, ListMusic, Save, SlidersVertical, Sparkles, Spline } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog, Menu, useToast } from "../components/Overlays";
 import { SimBadge, StatusPill } from "../components/Status";
@@ -9,13 +9,15 @@ import { globalShortcutsAllowed } from "../lib/shortcuts";
 import { Console } from "./Console";
 import { EffectsView } from "./EffectsView";
 import { FxPanel } from "./FxPanel";
+import { LiveView } from "./LiveView";
 import { PatchView } from "./PatchView";
 import { PlaylistView } from "./PlaylistView";
 import { OutputView } from "./OutputView";
 import { Plan2D } from "./Plan2D";
+import { TimelineView } from "./TimelineView";
 import { useSnapshot } from "./useSnapshot";
 
-type Screen = "console" | "patch" | "effects" | "playlist" | "output";
+type Screen = "console" | "patch" | "effects" | "playlist" | "timeline" | "live" | "output";
 
 export function App() {
   const toast = useToast();
@@ -25,6 +27,7 @@ export function App() {
   const [view, setView] = useState<PV | null>(null);
   const [screen, setScreen] = useState<Screen>("console");
   const [recovery, setRecovery] = useState<RecoveryInfo | null>(null);
+  const [timelineItem, setTimelineItem] = useState<string | null>(null);
   const snap = useSnapshot(link);
 
   useEffect(() => {
@@ -147,23 +150,29 @@ export function App() {
           <Button size="sm" variant={screen === "playlist" ? "primary" : "ghost"} icon={<ListMusic size={14} />} aria-current={screen === "playlist" ? "page" : undefined} onClick={() => setScreen("playlist")}>
             Playlist
           </Button>
+          <Button size="sm" variant={screen === "timeline" ? "primary" : "ghost"} icon={<GanttChart size={14} />} aria-current={screen === "timeline" ? "page" : undefined} onClick={() => setScreen("timeline")}>
+            Timeline
+          </Button>
+          <Button size="sm" variant={screen === "live" ? "primary" : "ghost"} icon={<AudioLines size={14} />} aria-current={screen === "live" ? "page" : undefined} onClick={() => setScreen("live")}>
+            Live
+          </Button>
           <Button size="sm" variant={screen === "output" ? "primary" : "ghost"} icon={<Cable size={14} />} aria-current={screen === "output" ? "page" : undefined} onClick={() => setScreen("output")}>
             Sortie
           </Button>
         </nav>
-        <span className="ml-2 max-w-64 truncate text-sm" title={info?.path ?? undefined}>
+        <span className="ml-1 max-w-44 min-w-0 truncate text-sm" title={info?.path ?? undefined}>
           {info?.name ?? "…"}
           {info?.dirty && <span className="ml-1.5 text-xs text-warning">• non enregistré</span>}
         </span>
         <div className="ml-auto flex items-center gap-2">
           {status === "simulation" ? <SimBadge /> : status ? <StatusPill state={status} device={snap!.output.name} /> : null}
           {snap && (
-            <span className="tabular text-xs text-text-muted" title="Cadence du moteur et retard moyen du tick">
+            <span className="tabular whitespace-nowrap text-xs text-text-muted" title="Cadence du moteur et retard moyen du tick">
               {snap.stats.fps} i/s · {snap.stats.avg_late_us} µs
             </span>
           )}
           {link?.kind === "browser-preview" && (
-            <span className="rounded-pill border border-warning/60 px-2 py-0.5 text-xs text-warning">Aperçu navigateur (dev)</span>
+            <span className="whitespace-nowrap rounded-pill border border-warning/60 px-2 py-0.5 text-xs text-warning" title="Aperçu navigateur (développement)">Aperçu</span>
           )}
           <Button size="sm" variant="ghost" icon={<FolderOpen size={14} />} onClick={() => void fileOps.open()}>Ouvrir</Button>
           <Button size="sm" variant="secondary" icon={<Save size={14} />} onClick={() => void fileOps.save()}>Enregistrer</Button>
@@ -224,7 +233,11 @@ export function App() {
         ) : screen === "output" ? (
           link && <OutputView link={link} snap={snap} run={run} />
         ) : screen === "playlist" ? (
-          link && <PlaylistView key={epoch} link={link} run={run} />
+          link && <PlaylistView key={epoch} link={link} run={run} onOpenTimeline={(id) => (setTimelineItem(id), setScreen("timeline"))} />
+        ) : screen === "timeline" ? (
+          link && <TimelineView key={epoch} link={link} run={run} snap={snap} patch={view.patch} itemId={timelineItem} setItemId={setTimelineItem} />
+        ) : screen === "live" ? (
+          link && <LiveView key={epoch} link={link} run={run} snap={snap} view={view} setView={setView} />
         ) : screen === "effects" ? (
           link && <EffectsView link={link} patch={view.patch} run={run} />
         ) : (

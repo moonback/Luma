@@ -4,13 +4,21 @@
 //! Couverture des règles d'architecture.md § 5 :
 //! couches 1 (défauts, pan/tilt au centre), 4 (pads/faders de groupe : couleur LTP, intensité HTP ; position XY des lyres),
 //! 5 (mémoires partielles : interrupteur, flash, flash solo, fondus, fader de colonne), 6 (effets E1–E8),
-//! 8 (mute, master, noir). Couches 2, 3, 7 (timeline, IA, flash global) : lots suivants.
+//! 8 (mute, master, noir), 2 (timeline, horloge du média), 3 (IA lumière / Live), 7 (flash).
+//!
+//! Timeline, IA et manuel se départagent en LTP par ordre d'activation (`seq`) : un bloc qui démarre
+//! reprend la main, une action manuelle plus récente l'emporte jusqu'au bloc suivant (override temporaire).
 
+pub mod ai;
 pub mod runtime;
+pub mod timeline;
 
-use luma_model::{Attr, DmxFrame, Effect, FxAttr, MemBehavior, Memory, PanTilt, Patch, Position, Rgb, Shape, Target};
+use ai::{Ai, LiveView};
+use luma_model::{AiSettings, Attr, AudioFeatures, DmxFrame, Effect, FxAttr, LiveMode, MemBehavior, Memory, PanTilt, Patch, Position, Rgb, Sequence, Shape, Target, TrackTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use timeline::{mix, RecTake, RecView, Recorder};
 
 pub const PAGES: u8 = 20;
 pub const COLUMNS: u8 = 8;
@@ -74,6 +82,17 @@ pub enum Command {
     /// FLASH KILL tenu : le prochain pad de groupe isole ce groupe (les autres projecteurs à 0).
     FlashKill { down: bool },
     PositionRecall { id: String },
+    /// Séquence du média en cours (couche 2) ; `None` = pas de timeline.
+    SetSequence { sequence: Option<Sequence> },
+    /// Retour à la séquence et à l'IA : les overrides manuels sont oubliés.
+    SeqResume,
+    /// REC Lumière : groupes armés, effets enregistrés ou non, écraser ou ajouter.
+    SeqRecStart { groups: Vec<String>, effects: bool, overwrite: bool },
+    SeqRecStop,
+    /// Mode Live et réglages de l'IA (couche 3).
+    LiveSet { mode: LiveMode, settings: AiSettings },
+    /// Mesures audio de la source en cours (lecteur, son de l'ordinateur, entrée, MIDI Clock).
+    AudioFeatures { features: AudioFeatures },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +182,16 @@ impl Command {
             Command::PositionXy { pan, tilt, .. } => {
                 if (PanTilt { pan: *pan, tilt: *tilt }).is_valid() { Ok(()) } else { err("position hors de 0 à 1") }
             }
-            Command::Blackout { .. }
+            Command::SetSequence { sequence: Some(s) } => s.check().map_err(CommandError),
+            Command::LiveSet { settings, .. } => settings.check().map_err(CommandError),
+            Command::SeqRecStart { groups, effects, .. } => {
+                if groups.is_empty() && !effects { err("armez au moins une piste pour enregistrer") } else { Ok(()) }
+            }
+            Command::SetSequence { sequence: None }
+            | Command::SeqResume
+            | Command::SeqRecStop
+            | Command::AudioFeatures { .. }
+            | Command::Blackout { .. }
             | Command::Flash { .. }
             | Command::FlashKill { .. }
             | Command::Clear
@@ -199,11 +227,6 @@ fn noise(cycle: i64, i: usize) -> f32 {
     ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-fn mix(a: Rgb, b: Rgb, k: f32) -> Rgb {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k.clamp(0.0, 1.0)).round() as u8;
-    Rgb::new(l(a.r, b.r), l(a.g, b.g), l(a.b, b.b))
-}
-
 /// Rôle d'une colonne de la surface.
 /// shortcut: disposition fixe — page 1 : les 6 premiers groupes (ordre du patch), colonnes restantes = mémoires ;
 /// pages 2 à 20 : 8 colonnes de mémoires. La disposition éditable (S23) viendra plus tard.
@@ -235,11 +258,13 @@ struct GroupState {
     color: Rgb,
     /// Ordre de la dernière pose de couleur (LTP entre sources).
     color_seq: u64,
+    /// Ordre du dernier mouvement de fader : face à la timeline et à l'IA, l'intensité est en LTP.
+    level_seq: u64,
 }
 
 impl Default for GroupState {
     fn default() -> Self {
-        Self { level: 0, muted: false, color: Rgb::WHITE, color_seq: 0 }
+        Self { level: 0, muted: false, color: Rgb::WHITE, color_seq: 0, level_seq: 0 }
     }
 }
 
@@ -354,8 +379,17 @@ pub struct Engine {
     clock_ms: u64,
     taps: Vec<u64>,
     positions: HashMap<String, Position>,
-    /// Position XY posée par projecteur (LTP) ; absent = centre.
-    pos: HashMap<String, PanTilt>,
+    /// Position XY posée par projecteur, avec son ordre (LTP) ; absent = centre.
+    pos: HashMap<String, (PanTilt, u64)>,
+    sequence: Option<Sequence>,
+    /// Horloge maître : position du média en ms, `None` = aucun média en cours.
+    media_ms: Option<u64>,
+    /// Blocs actifs de la timeline → ordre de leur activation.
+    block_seq: HashMap<String, u64>,
+    rec: Option<Recorder>,
+    take: Option<Arc<RecTake>>,
+    takes: u32,
+    ai: Ai,
 }
 
 impl Default for Engine {
@@ -391,6 +425,44 @@ impl Engine {
             taps: Vec::new(),
             positions: HashMap::new(),
             pos: HashMap::new(),
+            sequence: None,
+            media_ms: None,
+            block_seq: HashMap::new(),
+            rec: None,
+            take: None,
+            takes: 0,
+            ai: Ai::default(),
+        }
+    }
+
+    /// Position du média (horloge maître), lue avant chaque tick par le runtime.
+    pub fn set_media_clock(&mut self, ms: Option<u64>) {
+        self.media_ms = ms;
+    }
+
+    pub fn media_ms(&self) -> Option<u64> {
+        self.media_ms
+    }
+
+    pub fn rec_view(&self) -> Option<RecView> {
+        self.rec.as_ref().map(Recorder::view)
+    }
+
+    /// Dernière passe REC terminée.
+    pub fn take(&self) -> Option<Arc<RecTake>> {
+        self.take.clone()
+    }
+
+    pub fn live_view(&self) -> LiveView {
+        self.ai.view(self.clock_ms)
+    }
+
+    /// Pistes armées en mode « écraser » pendant un REC : elles se taisent pour qu'on voie ce qu'on joue.
+    fn rec_mutes(&self, target: &TrackTarget) -> bool {
+        match (&self.rec, target) {
+            (Some(r), TrackTarget::Group { group_id }) => r.overwrite && r.groups.contains(group_id),
+            (Some(r), TrackTarget::Effect) => r.overwrite && r.effects,
+            _ => false,
         }
     }
 
@@ -517,10 +589,11 @@ impl Engine {
             Command::SetPositions { positions } => self.positions = positions.into_iter().map(|p| (p.id.clone(), p)).collect(),
             Command::PositionXy { fixtures, pan, tilt, sym } => {
                 let half = fixtures.len().div_ceil(2);
+                self.seq += 1;
                 for (i, id) in fixtures.into_iter().enumerate() {
                     if self.patch.fixtures.iter().any(|f| f.id == id) {
                         let pan = if sym && i >= half { 1.0 - pan } else { pan };
-                        self.pos.insert(id, PanTilt { pan, tilt });
+                        self.pos.insert(id, (PanTilt { pan, tilt }, self.seq));
                     }
                 }
             }
@@ -533,9 +606,35 @@ impl Engine {
             }
             Command::PositionRecall { id } => {
                 if let Some(p) = self.positions.get(&id) {
-                    self.pos.extend(p.values.iter().map(|(k, v)| (k.clone(), *v)));
+                    self.seq += 1;
+                    let s = self.seq;
+                    self.pos.extend(p.values.iter().map(|(k, v)| (k.clone(), (*v, s))));
                 }
             }
+            Command::SetSequence { sequence } => {
+                self.sequence = sequence;
+                self.block_seq.clear(); // les blocs en cours reprennent la main
+            }
+            Command::SeqResume => {
+                // Les blocs en cours reçoivent un ordre neuf au prochain tick : plus récents que toute action
+                // manuelle. L'ordre du manuel n'est pas touché (LED des pads, LTP entre groupes et mémoires).
+                self.block_seq.clear();
+                self.seq += 1;
+                self.ai.seq = self.seq;
+                self.ai.pos_seq = self.seq;
+            }
+            Command::SeqRecStart { groups, effects, overwrite } => {
+                let groups = groups.into_iter().filter(|g| self.patch.groups.iter().any(|x| &x.id == g)).collect();
+                self.rec = Some(Recorder::new(groups, effects, overwrite));
+            }
+            Command::SeqRecStop => {
+                if let Some(r) = self.rec.take() {
+                    self.takes += 1;
+                    self.take = Some(Arc::new(r.finish(self.takes)));
+                }
+            }
+            Command::LiveSet { mode, settings } => self.ai.set_mode(mode, settings, &mut self.seq),
+            Command::AudioFeatures { features } => self.ai.features(features, self.clock_ms, &mut self.seq),
             Command::SetMemories { memories } => {
                 self.memories = memories.into_iter().map(|m| ((m.page, m.col, m.row), m)).collect();
                 // Une mémoire effacée s'éteint ; une mémoire modifiée garde son état allumé.
@@ -568,7 +667,10 @@ impl Engine {
             Command::Fader { col, value } => match self.role(col) {
                 ColumnRole::Group(i) => {
                     if let Some(id) = self.group_id(i) {
-                        self.groups.entry(id).or_default().level = value;
+                        self.seq += 1;
+                        let st = self.groups.entry(id).or_default();
+                        st.level = value;
+                        st.level_seq = self.seq;
                     }
                 }
                 ColumnRole::Memory => {
@@ -596,6 +698,7 @@ impl Engine {
                     st.level = 0;
                     st.color = Rgb::WHITE;
                     st.color_seq = 0;
+                    st.level_seq = 0;
                 }
                 self.active.clear();
                 self.fx_on.clear();
@@ -618,16 +721,48 @@ impl Engine {
         self.clock_ms += dt_ms as u64;
         let mult = 2f64.powf((self.fx_speed as f64 - 50.0) / 25.0);
         self.beats += dt_ms as f64 / 60_000.0 * self.bpm as f64 * mult;
+        self.ai.tick(dt_ms, self.clock_ms, &mut self.seq);
+
+        // Couche 2 : blocs actifs de la timeline. Un bloc qui démarre reçoit un ordre d'activation (LTP).
+        let tl_t = self.media_ms.filter(|_| self.sequence.is_some());
+        match (tl_t, &self.sequence) {
+            (Some(t), Some(sq)) => {
+                let now: Vec<&str> = sq.tracks.iter().filter_map(|tr| timeline::active(tr, t)).map(|b| b.id.as_str()).collect();
+                self.block_seq.retain(|id, _| now.contains(&id.as_str()));
+                for id in now {
+                    if !self.block_seq.contains_key(id) {
+                        self.seq += 1;
+                        self.block_seq.insert(id.to_string(), self.seq);
+                    }
+                }
+            }
+            _ => self.block_seq.clear(),
+        }
+        // REC Lumière : on enregistre le jeu manuel (couche 4) et les effets lancés, datés sur l'horloge du média.
+        if let Some(t) = self.media_ms {
+            let fx: Vec<String> = self.fx_on.iter().filter_map(|&s| self.fx_slots[(s - 1) as usize].clone()).collect();
+            let groups = &self.groups;
+            if let Some(rec) = self.rec.as_mut() {
+                rec.sample(t, &|g| groups.get(g).map_or((0, Rgb::WHITE), |st| (if st.muted { 0 } else { st.level }, st.color)), &fx);
+            }
+        }
 
         // Couche 6 : pour chaque couche d'effet active, rang et nombre de projecteurs ciblés.
+        // Effets des boutons E1–E8 (amplitude pleine) puis effets lancés par la timeline (amplitude du bloc).
+        let tl_fx: Vec<(&str, f32)> = match (tl_t, &self.sequence) {
+            (Some(t), Some(sq)) => sq.tracks.iter().filter(|tr| !self.rec_mutes(&tr.target)).flat_map(|tr| timeline::effects(tr, t)).collect(),
+            _ => vec![],
+        };
         let order: Vec<&str> = self.patch.fixtures.iter().map(|f| f.id.as_str()).collect();
         type Ranks<'a> = HashMap<&'a str, (usize, usize)>;
-        let layers: Vec<(&luma_model::EffectLayer, Ranks)> = self
+        let layers: Vec<(&luma_model::EffectLayer, Ranks, f32)> = self
             .fx_on
             .iter()
             .filter_map(|&s| self.fx_slots[(s - 1) as usize].as_ref().and_then(|id| self.effects.get(id)))
-            .flat_map(|e| e.layers.iter())
-            .map(|l| {
+            .map(|e| (e, 1.0))
+            .chain(tl_fx.iter().filter_map(|(id, k)| self.effects.get(*id).map(|e| (e, *k))))
+            .flat_map(|(e, k)| e.layers.iter().map(move |l| (l, k)))
+            .map(|(l, k)| {
                 let ids: Vec<&str> = match &l.target {
                     Target::All => order.clone(),
                     Target::Even => order.iter().skip(1).step_by(2).copied().collect(),
@@ -637,27 +772,92 @@ impl Engine {
                     }
                 };
                 let n = ids.len();
-                (l, ids.into_iter().enumerate().map(|(i, id)| (id, (i, n))).collect())
+                (l, ids.into_iter().enumerate().map(|(i, id)| (id, (i, n))).collect(), k)
             })
             .collect();
+        let mem_by_id = |id: &str| self.memories.values().find(|m| m.id == id).cloned();
+        // Couche 3 : l'IA traite les groupes non vides, dans l'ordre de la surface.
+        let ai_groups: Vec<&luma_model::Group> = sorted_groups(&self.patch).into_iter().filter(|g| !g.members.is_empty()).collect();
 
         let mut frame = DmxFrame::default();
         let mut views = Vec::with_capacity(self.patch.fixtures.len());
         let global = if self.blackout { 0.0 } else { self.master as f32 / 100.0 };
         let solo = self.active.iter().any(|a| a.solo && a.target > 0.0);
 
-        for fx in &self.patch.fixtures {
+        for (fi, fx) in self.patch.fixtures.iter().enumerate() {
             // Couche 4 : intensité HTP entre groupes, couleur LTP (dernière posée).
             let mut level = 0.0_f32;
             let mut color = Rgb::WHITE;
             let mut best_seq = 0u64;
+            let mut level_seq = 0u64;
             for g in self.patch.groups.iter().filter(|g| g.members.contains(&fx.id)) {
                 let st = self.groups.get(&g.id).cloned().unwrap_or_default();
                 let eff = if st.muted { 0 } else { st.level };
                 level = level.max(eff as f32 / 100.0);
+                level_seq = level_seq.max(st.level_seq);
                 if st.color_seq >= best_seq {
                     best_seq = st.color_seq;
                     color = st.color;
+                }
+            }
+            let (mut pt, mut pos_seq) = self.pos.get(&fx.id).copied().unwrap_or((PanTilt::CENTER, 0));
+            // Couche 3 : IA, intensité plafonnée par le niveau max du groupe. Plus récente que le manuel, elle l'emporte.
+            if self.ai.on()
+                && let Some((gi, g)) = ai_groups.iter().enumerate().find(|(_, g)| g.members.contains(&fx.id))
+            {
+                let lk = self.ai.look(gi, ai_groups.len(), self.clock_ms);
+                if self.ai.seq > level_seq {
+                    level = lk.level.min(g.max_level as f32 / 100.0);
+                    level_seq = self.ai.seq;
+                }
+                if self.ai.seq > best_seq {
+                    color = lk.color;
+                    best_seq = self.ai.seq;
+                }
+                if let Some(p) = self.ai.position(fi)
+                    && self.ai.pos_seq > pos_seq
+                {
+                    (pt, pos_seq) = (p, self.ai.pos_seq);
+                }
+            }
+            // Couche 2 : timeline. À instant égal la dernière piste l'emporte ; face au manuel et à l'IA, le plus récent.
+            if let (Some(t), Some(sq)) = (tl_t, &self.sequence) {
+                // (valeur, ordre d'activation du bloc qui la donne)
+                let mut tl_level: Option<(f32, u64)> = None;
+                let mut tl_color: Option<(Rgb, u64)> = None;
+                let mut tl_pos: Option<(PanTilt, u64)> = None;
+                for tr in &sq.tracks {
+                    let hit = match &tr.target {
+                        TrackTarget::Group { group_id } => self.patch.groups.iter().any(|g| &g.id == group_id && g.members.contains(&fx.id)),
+                        TrackTarget::Fixture { fixture_id } => fixture_id == &fx.id,
+                        TrackTarget::Effect => false,
+                    };
+                    if !hit || self.rec_mutes(&tr.target) {
+                        continue;
+                    }
+                    let Some(b) = timeline::active(tr, t) else { continue };
+                    let s = self.block_seq.get(&b.id).copied().unwrap_or(0);
+                    if let Some(lk) = timeline::look(tr, t, &fx.id, &mem_by_id) {
+                        tl_level = lk.level.map(|l| (l, s)).or(tl_level);
+                        tl_color = lk.color.map(|c| (c, s)).or(tl_color);
+                    }
+                    tl_pos = timeline::position(tr, t, &fx.id, &self.positions).map(|p| (p, s)).or(tl_pos);
+                }
+                if let Some((l, s)) = tl_level
+                    && s > level_seq
+                {
+                    level = l;
+                }
+                if let Some((c, s)) = tl_color
+                    && s > best_seq
+                {
+                    color = c;
+                    best_seq = s;
+                }
+                if let Some((p, s)) = tl_pos
+                    && s > pos_seq
+                {
+                    pt = p;
                 }
             }
             // Couche 5 : mémoires actives. Partielles : seuls les attributs enregistrés sont imposés.
@@ -678,10 +878,10 @@ impl Engine {
                     }
                 }
             }
-            // Couche 4 : position XY posée (LTP), centre par défaut.
-            let PanTilt { mut pan, mut tilt } = self.pos.get(&fx.id).copied().unwrap_or(PanTilt::CENTER);
+            // Position retenue (manuel, IA ou timeline), centre par défaut.
+            let PanTilt { mut pan, mut tilt } = pt;
             // Couche 6 : effets. Intensité multipliée, couleur et position remplacées ou décalées.
-            for (l, targets) in &layers {
+            for (l, targets, k) in &layers {
                 let Some(&(i, n)) = targets.get(fx.id.as_str()) else { continue };
                 // Grouper : des paquets de `group` projecteurs partagent rang et phase.
                 let g = l.group.max(1) as usize;
@@ -698,7 +898,7 @@ impl Engine {
                     Shape::Random => noise(t.floor() as i64, i),
                     s => wave(s, p),
                 };
-                let amp = l.amp as f32 / 100.0;
+                let amp = l.amp as f32 / 100.0 * k;
                 match l.attr {
                     FxAttr::Dimmer => {
                         let v = (l.min as f32 + (l.max - l.min) as f32 * w) / 100.0;
@@ -1566,5 +1766,142 @@ pub(crate) mod tests {
         assert!(Command::SetMemories { memories: vec![a.clone(), b] }.check().is_err());
         let bad = Memory { page: 21, ..a };
         assert!(Command::SetMemories { memories: vec![bad] }.check().is_err());
+    }
+
+    // ---------- Timeline, override et IA (architecture.md § 5.3) ----------
+
+    fn blk(id: &str, start: u64, dur: u64, kind: luma_model::BlockKind) -> luma_model::Block {
+        luma_model::Block { id: id.into(), start_ms: start, duration_ms: dur, kind, intensity: 100, fade_in_ms: 0, fade_out_ms: 0, interpolation: luma_model::Interp::Linear, locked: false }
+    }
+
+    /// Piste « Face » (f1, f2) avec ces blocs.
+    fn with_seq(blocks: Vec<luma_model::Block>) -> Engine {
+        let mut e = engine();
+        let seq = Sequence {
+            id: "s".into(),
+            item_id: "m".into(),
+            default_block_ms: 1000,
+            tracks: vec![luma_model::SeqTrack { id: "t".into(), target: TrackTarget::Group { group_id: "grp-A".into() }, blocks }],
+        };
+        e.apply(Command::SetSequence { sequence: Some(seq) }).unwrap();
+        e
+    }
+
+    fn at(e: &mut Engine, ms: u64) -> Output {
+        e.set_media_clock(Some(ms));
+        e.tick(25)
+    }
+
+    #[test]
+    fn rec_gap_keeps_manual() {
+        let mut e = with_seq(vec![blk("b", 1000, 1000, luma_model::BlockKind::Color { color: BLUE })]);
+        e.apply(Command::PadPress { col: 1, row: 2 }).unwrap(); // Face rouge
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        let o = at(&mut e, 500);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 3)), (255, 0), "hors bloc : le manuel reste");
+        let o = at(&mut e, 1200);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 3)), (0, 255), "dans le bloc : la timeline");
+        let o = at(&mut e, 2500);
+        assert_eq!(o.frame.get(1, 1), 255, "après le bloc : retour au manuel");
+        e.set_media_clock(None);
+        assert_eq!(e.tick(25).frame.get(1, 1), 255, "média arrêté : la timeline se tait");
+    }
+
+    #[test]
+    fn black_block_forces_dark() {
+        let mut e = with_seq(vec![blk("n", 1000, 1000, luma_model::BlockKind::Black)]);
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap(); // levé avant le bloc
+        assert_eq!(at(&mut e, 900).frame.get(1, 1), 255);
+        let o = at(&mut e, 1000);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 4)), (0, 0), "bloc Noir : f1 éteint, dimmer de f2 à 0");
+        assert_eq!(o.fixtures[2].intensity, 0.0, "f3 (Contre) n'est pas sur la piste");
+    }
+
+    #[test]
+    fn manual_override_returns_to_timeline() {
+        let mut e = with_seq(vec![blk("a", 0, 1000, luma_model::BlockKind::Color { color: BLUE }), blk("b", 1000, 1000, luma_model::BlockKind::Color { color: GREEN })]);
+        assert_eq!(at(&mut e, 100).frame.get(1, 3), 255);
+        e.apply(Command::Fader { col: 1, value: 30 }).unwrap(); // l'opérateur prend la main sur Face
+        let o = at(&mut e, 200);
+        assert_eq!(o.frame.get(1, 3), 77, "override : le fader fait foi (bleu à 30 %)");
+        e.apply(Command::PadPress { col: 1, row: 2 }).unwrap();
+        assert_eq!(at(&mut e, 300).frame.get(1, 1), 77, "pad couleur : rouge à 30 %");
+        let o = at(&mut e, 1100);
+        assert_eq!((o.frame.get(1, 1), o.frame.get(1, 2)), (0, 255), "bloc suivant : retour à la séquence");
+        e.apply(Command::Fader { col: 1, value: 10 }).unwrap();
+        assert_eq!(at(&mut e, 1200).frame.get(1, 2), 26);
+        e.apply(Command::PadPress { col: 3, row: 6 }).unwrap(); // Contre (hors piste) en bleu
+        e.apply(Command::Fader { col: 3, value: 100 }).unwrap();
+        e.apply(Command::SeqResume).unwrap();
+        let o = at(&mut e, 1300);
+        assert_eq!(o.frame.get(1, 2), 255, "« Retour séquence » rend la main tout de suite");
+        assert_eq!(o.frame.get(1, 10), 255, "Contre, hors de la piste, garde sa couleur");
+        let s = e.surface();
+        assert!(s.columns[0].pads[1].active && s.columns[2].pads[5].active, "les pads pressés restent allumés");
+    }
+
+    #[test]
+    fn timeline_effect_block_runs_its_effect() {
+        let mut e = engine();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        with_fx(&mut e, vec![layer(FxAttr::Dimmer, Shape::Flash)]);
+        let seq = Sequence {
+            id: "s".into(),
+            item_id: "m".into(),
+            default_block_ms: 1000,
+            tracks: vec![luma_model::SeqTrack { id: "t".into(), target: TrackTarget::Effect, blocks: vec![blk("e", 0, 10_000, luma_model::BlockKind::Effect { effect_id: "a".into() })] }],
+        };
+        e.apply(Command::SetSequence { sequence: Some(seq) }).unwrap();
+        let levels: HashSet<u8> = (0..40).map(|i| at(&mut e, i * 25).frame.get(1, 1)).collect();
+        assert!(levels.contains(&0) && levels.contains(&255), "l'effet du bloc fait clignoter Face : {levels:?}");
+    }
+
+    #[test]
+    fn rec_records_manual_play_not_the_timeline() {
+        let mut e = with_seq(vec![blk("a", 0, 10_000, luma_model::BlockKind::Color { color: GREEN })]);
+        e.apply(Command::SeqRecStart { groups: vec!["grp-A".into()], effects: false, overwrite: true }).unwrap();
+        at(&mut e, 0);
+        assert_eq!(at(&mut e, 25).frame.get(1, 2), 0, "écraser : la piste armée se tait pendant le REC");
+        e.apply(Command::PadPress { col: 1, row: 6 }).unwrap();
+        e.apply(Command::Fader { col: 1, value: 100 }).unwrap();
+        for t in (50..=1050).step_by(25) {
+            at(&mut e, t);
+        }
+        e.apply(Command::SeqRecStop).unwrap();
+        e.tick(25);
+        let take = e.take().unwrap();
+        assert_eq!(take.blocks.len(), 1);
+        let (target, b) = &take.blocks[0];
+        assert_eq!(*target, TrackTarget::Group { group_id: "grp-A".into() });
+        assert_eq!(b.kind, luma_model::BlockKind::Color { color: PALETTE[5] }, "le bleu joué, pas le vert de la timeline");
+        assert_eq!((b.start_ms, b.end_ms(), b.intensity), (50, 1050, 100));
+    }
+
+    #[test]
+    fn ai_group_cap() {
+        let mut e = engine();
+        let mut p = e.patch().clone();
+        p.groups[0].max_level = 40;
+        e.apply(Command::SetPatch { patch: p }).unwrap();
+        e.apply(Command::LiveSet { mode: LiveMode::Musical, settings: AiSettings { strobe: luma_model::StrobeMode::Off, ..Default::default() } }).unwrap();
+        let loud = AudioFeatures { level: 1.0, bass: 1.0, mid: 1.0, high: 0.0, beat: true, bpm: 128.0, state: luma_model::MusicState::Peak };
+        e.apply(Command::AudioFeatures { features: loud }).unwrap();
+        let o = e.tick(25);
+        assert!(o.fixtures[0].intensity <= 0.4 + 1e-6 && o.fixtures[0].intensity > 0.3, "Face plafonné à 40 % : {}", o.fixtures[0].intensity);
+        assert!(o.fixtures[2].intensity > 0.7, "Contre non plafonné : {}", o.fixtures[2].intensity);
+        // Une action manuelle plus récente reprend la main sur le groupe.
+        e.apply(Command::Fader { col: 3, value: 10 }).unwrap();
+        assert!((e.tick(25).fixtures[2].intensity - 0.1).abs() < 1e-6);
+        e.apply(Command::LiveSet { mode: LiveMode::Manual, settings: AiSettings::default() }).unwrap();
+        assert_eq!(e.tick(25).fixtures[0].intensity, 0.0, "MANUEL : l'IA est coupée");
+    }
+
+    #[test]
+    fn invalid_sequence_is_refused() {
+        let mut bad = blk("x", 0, 100, luma_model::BlockKind::Color { color: BLUE });
+        bad.fade_in_ms = 80;
+        bad.fade_out_ms = 80;
+        let seq = Sequence { id: "s".into(), item_id: "m".into(), default_block_ms: 1000, tracks: vec![luma_model::SeqTrack { id: "t".into(), target: TrackTarget::Effect, blocks: vec![bad] }] };
+        assert!(Command::SetSequence { sequence: Some(seq) }.check().is_err());
     }
 }

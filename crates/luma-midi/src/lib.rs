@@ -5,6 +5,7 @@
 //! sinon « ouvert, non confirmé ».
 
 pub mod apc;
+pub mod clock;
 
 use luma_engine::runtime::EngineHandle;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput};

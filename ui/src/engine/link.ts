@@ -2,7 +2,7 @@
 //  - Tauri : le vrai moteur Rust (commandes invoke + Channel d'instantanés) ;
 //  - « aperçu navigateur » : réservé au développement (captures dans le navigateur intégré),
 //    jamais inclus dans un build, toujours en statut Simulation.
-import type { AddFixtures, ArtNode, Command, Effect, EffectsState, MemBehavior, Memory, MidiPorts, MidiStatus, PlaylistEntry, PlaylistItem, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, ShowInfo, Snapshot, TransportView, WizardRow } from "./types";
+import type { AddFixtures, AnalysisView, ArtNode, Command, Effect, EffectsState, GenOptions, Imported, LiveConfig, LiveSource, LiveState, MemBehavior, Memory, MidiPorts, MidiStatus, PlaylistEntry, PlaylistItem, Position, RecoveryInfo, Fixture, OutputChoice, OutputState, PatchView, PortInfo, Profile, Sequence, ShowInfo, Snapshot, TimelineData, TransportView, WizardRow } from "./types";
 
 export interface EngineLink {
   readonly kind: "tauri" | "browser-preview";
@@ -80,6 +80,21 @@ export interface EngineLink {
   transportStop(): Promise<TransportView>;
   transportSeek(ms: number): Promise<TransportView>;
   transportMaster(value: number): Promise<TransportView>;
+  // Lot 11 : timeline et REC Lumière
+  timeline(itemId: string): Promise<TimelineData>;
+  analysis(itemId: string, retry?: boolean): Promise<AnalysisView>;
+  sequenceSave(itemId: string, sequence: Sequence | null): Promise<Sequence | null>;
+  pickSeqPath(mode: "open" | "save", suggested: string): Promise<string | null>;
+  sequenceExport(itemId: string, path: string): Promise<void>;
+  sequenceImport(itemId: string, path: string): Promise<Imported>;
+  sequenceGenerate(itemId: string, options: GenOptions): Promise<Sequence>;
+  recStart(itemId: string, groups: string[], effects: boolean, overwrite: boolean): Promise<void>;
+  recStop(itemId: string): Promise<Sequence | null>;
+  // Lot 12 : IA lumière et mode Live
+  live(): Promise<LiveState>;
+  liveSet(config: LiveConfig): Promise<LiveState>;
+  liveSource(source: LiveSource | null): Promise<LiveState>;
+  groupSetMax(id: string, level: number): Promise<PatchView>;
 }
 
 const FILTER = [{ name: "Show Luma", extensions: ["lumashow"] }];
@@ -88,6 +103,7 @@ const FILE_FILTERS = {
   lumapatch: [{ name: "Patch Luma", extensions: ["lumapatch"] }],
   csv: [{ name: "Tableau CSV", extensions: ["csv"] }],
   audio: [{ name: "Audio", extensions: ["mp3", "wav", "flac", "ogg", "m4a", "aac", "aif"] }],
+  lumaseq: [{ name: "Séquence Luma", extensions: ["lumaseq"] }],
 };
 
 async function tauriLink(): Promise<EngineLink> {
@@ -185,6 +201,22 @@ async function tauriLink(): Promise<EngineLink> {
     transportStop: () => invoke("transport_stop"),
     transportSeek: (ms) => invoke("transport_seek", { ms }),
     transportMaster: (value) => invoke("transport_master", { value }),
+    timeline: (itemId) => invoke("timeline_get", { itemId }),
+    analysis: (itemId, retry = false) => invoke("analysis_get", { itemId, retry }),
+    sequenceSave: (itemId, sequence) => invoke("sequence_save", { itemId, sequence }),
+    pickSeqPath: async (mode, suggested) =>
+      mode === "open"
+        ? ((await dialog.open({ multiple: false, directory: false, filters: FILE_FILTERS.lumaseq })) as string | null)
+        : await dialog.save({ defaultPath: `${suggested}.lumaseq`, filters: FILE_FILTERS.lumaseq }),
+    sequenceExport: (itemId, path) => invoke("sequence_export", { itemId, path }),
+    sequenceImport: (itemId, path) => invoke("sequence_import", { itemId, path }),
+    sequenceGenerate: (itemId, options) => invoke("sequence_generate", { itemId, options }),
+    recStart: (itemId, groups, effects, overwrite) => invoke("rec_start", { itemId, groups, effects, overwrite }),
+    recStop: (itemId) => invoke("rec_stop", { itemId }),
+    live: () => invoke("live_get"),
+    liveSet: (config) => invoke("live_set", { config }),
+    liveSource: (source) => invoke("live_source", { source }),
+    groupSetMax: (id, level) => invoke("group_set_max", { id, level }),
   };
 }
 

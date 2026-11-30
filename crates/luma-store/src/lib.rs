@@ -5,7 +5,7 @@
 //! shortcut: copie de travail en mémoire, pas encore d'autosave dans %LOCALAPPDATA%\Luma\recovery
 //! (architecture.md § 6.3) ; à ajouter avant tout usage en spectacle.
 
-use luma_model::{Effect, Fixture, Group, MediaKind, Memory, Patch, PlaylistItem, Position, Profile};
+use luma_model::{AiSettings, Block, Effect, Fixture, Group, LightMode, MediaKind, Memory, Patch, PlaylistItem, Position, Profile, SeqTrack, Sequence, TrackTarget};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -396,7 +396,7 @@ impl ShowStore {
 
     pub fn load_playlist(&self) -> Result<Vec<PlaylistItem>> {
         let mut st = self.conn.prepare(
-            "SELECT id, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms
+            "SELECT id, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms, light_mode, ai_settings
              FROM playlist_items ORDER BY sort_order",
         )?;
         let rows = st
@@ -404,6 +404,8 @@ impl ShowStore {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
                     PlaylistItem {
                         id: String::new(),
                         kind: MediaKind::Pause,
@@ -415,37 +417,174 @@ impl ShowStore {
                         looped: r.get(7)?,
                         fade_in_ms: r.get(8)?,
                         fade_out_ms: r.get(9)?,
+                        light_mode: LightMode::Manual,
+                        ai_settings: None,
                     },
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut out = Vec::with_capacity(rows.len());
-        for (id, kind, item) in rows {
+        for (id, kind, mode, ai, item) in rows {
             // Vidéo, image et web (lots suivants) ne sont pas encore lus : ignorés plutôt que mal joués.
             let Ok(kind) = serde_json::from_value::<MediaKind>(serde_json::Value::String(kind)) else { continue };
-            out.push(PlaylistItem { id, kind, ..item });
+            let light_mode = serde_json::from_value(serde_json::Value::String(mode)).unwrap_or_default();
+            // '{}' (valeur par défaut du schéma) = réglages généraux du show.
+            let ai_settings = serde_json::from_str::<AiSettings>(&ai).ok();
+            out.push(PlaylistItem { id, kind, light_mode, ai_settings, ..item });
         }
         Ok(out)
     }
 
     /// Remplace la playlist (transaction unique) ; l'ordre de la liste fait foi.
+    /// Les lignes existantes sont mises à jour en place (upsert) : une suppression déclencherait le
+    /// ON DELETE CASCADE des séquences du média.
     pub fn save_playlist(&mut self, items: &[PlaylistItem]) -> Result<()> {
         for i in items {
             i.check().map_err(StoreError::Invalid)?;
         }
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM playlist_items WHERE kind IN ('audio', 'pause')", [])?;
-        // Les éventuelles lignes d'autres types gardent leur ordre, après la playlist.
+        // sort_order est UNIQUE : on décale d'abord ; les éventuelles lignes d'autres types restent après la playlist.
         tx.execute("UPDATE playlist_items SET sort_order = sort_order + 1000000", [])?;
         for (n, i) in items.iter().enumerate() {
             let kind = serde_json::to_value(i.kind)?.as_str().unwrap_or("pause").to_string();
+            let mode = serde_json::to_value(i.light_mode)?.as_str().unwrap_or("manual").to_string();
+            let ai = match &i.ai_settings {
+                Some(a) => serde_json::to_string(a)?,
+                None => "{}".into(),
+            };
             tx.execute(
-                "INSERT INTO playlist_items(id, sort_order, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![i.id, n as i64, kind, i.title, i.path_rel, i.path_abs, i.duration_ms.map(|d| d as i64), i.volume, i.looped, i.fade_in_ms, i.fade_out_ms],
+                "INSERT INTO playlist_items(id, sort_order, kind, title, path_rel, path_abs, duration_ms, volume, loop, fade_in_ms, fade_out_ms, light_mode, ai_settings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(id) DO UPDATE SET sort_order=excluded.sort_order, kind=excluded.kind, title=excluded.title,
+                   path_rel=excluded.path_rel, path_abs=excluded.path_abs, duration_ms=excluded.duration_ms, volume=excluded.volume,
+                   loop=excluded.loop, fade_in_ms=excluded.fade_in_ms, fade_out_ms=excluded.fade_out_ms,
+                   light_mode=excluded.light_mode, ai_settings=excluded.ai_settings,
+                   updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                params![i.id, n as i64, kind, i.title, i.path_rel, i.path_abs, i.duration_ms.map(|d| d as i64), i.volume, i.looped, i.fade_in_ms, i.fade_out_ms, mode, ai],
             )?;
         }
+        tx.execute(
+            "DELETE FROM playlist_items WHERE kind IN ('audio', 'pause') AND id NOT IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(&items.iter().map(|i| &i.id).collect::<Vec<_>>())?],
+        )?;
         tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Séquence lumière d'un média, s'il en a une.
+    pub fn load_sequence(&self, item_id: &str) -> Result<Option<Sequence>> {
+        let Some((id, default_block_ms)) = self
+            .conn
+            .query_row("SELECT id, default_block_ms FROM sequences WHERE playlist_item_id = ?1", params![item_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut st = self.conn.prepare("SELECT id, kind, group_id, fixture_id FROM seq_tracks WHERE sequence_id = ?1 ORDER BY sort_order")?;
+        let rows = st
+            .query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut blocks_st = self.conn.prepare(
+            "SELECT id, start_ms, duration_ms, kind, payload, intensity, fade_in_ms, fade_out_ms, interpolation, locked
+             FROM seq_blocks WHERE track_id = ?1 ORDER BY start_ms, id",
+        )?;
+        let mut tracks = Vec::with_capacity(rows.len());
+        for (tid, kind, group_id, fixture_id) in rows {
+            let target = match (kind.as_str(), group_id, fixture_id) {
+                ("group", Some(group_id), _) => TrackTarget::Group { group_id },
+                ("fixture", _, Some(fixture_id)) => TrackTarget::Fixture { fixture_id },
+                ("effect", _, _) => TrackTarget::Effect,
+                _ => continue, // piste « recorded » d'une version future : ignorée
+            };
+            let raw = blocks_st
+                .query_map(params![tid], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, u8>(5)?,
+                        r.get::<_, u32>(6)?,
+                        r.get::<_, u32>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, bool>(9)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut blocks = Vec::with_capacity(raw.len());
+            for (bid, start, dur, kind, payload, intensity, fade_in_ms, fade_out_ms, interp, locked) in raw {
+                let mut v: serde_json::Value = serde_json::from_str(&payload)?;
+                v["kind"] = serde_json::Value::String(kind);
+                blocks.push(Block {
+                    id: bid,
+                    start_ms: start.max(0) as u64,
+                    duration_ms: dur.max(1) as u64,
+                    kind: serde_json::from_value(v)?,
+                    intensity,
+                    fade_in_ms,
+                    fade_out_ms,
+                    interpolation: serde_json::from_value(serde_json::Value::String(interp))?,
+                    locked,
+                });
+            }
+            tracks.push(SeqTrack { id: tid, target, blocks });
+        }
+        Ok(Some(Sequence { id, item_id: item_id.into(), default_block_ms, tracks }))
+    }
+
+    /// Remplace la séquence du média (transaction unique). `None` la supprime.
+    pub fn save_sequence(&mut self, item_id: &str, seq: Option<&Sequence>) -> Result<()> {
+        if let Some(s) = seq {
+            s.check().map_err(StoreError::Invalid)?;
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM sequences WHERE playlist_item_id = ?1", params![item_id])?;
+        if let Some(s) = seq {
+            tx.execute("INSERT INTO sequences(id, playlist_item_id, default_block_ms) VALUES (?1, ?2, ?3)", params![s.id, item_id, s.default_block_ms])?;
+            for (n, t) in s.tracks.iter().enumerate() {
+                let (kind, g, f) = match &t.target {
+                    TrackTarget::Group { group_id } => ("group", Some(group_id), None),
+                    TrackTarget::Fixture { fixture_id } => ("fixture", None, Some(fixture_id)),
+                    TrackTarget::Effect => ("effect", None, None),
+                };
+                tx.execute(
+                    "INSERT INTO seq_tracks(id, sequence_id, kind, group_id, fixture_id, sort_order) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![t.id, s.id, kind, g, f, n as i64],
+                )?;
+                for b in &t.blocks {
+                    let mut v = serde_json::to_value(&b.kind)?;
+                    let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("black").to_string();
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("kind");
+                    }
+                    let interp = serde_json::to_value(b.interpolation)?.as_str().unwrap_or("linear").to_string();
+                    tx.execute(
+                        "INSERT INTO seq_blocks(id, track_id, start_ms, duration_ms, kind, payload, intensity, fade_in_ms, fade_out_ms, interpolation, locked)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        params![b.id, t.id, b.start_ms as i64, b.duration_ms as i64, kind, v.to_string(), b.intensity, b.fade_in_ms, b.fade_out_ms, interp, b.locked],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Réglage du show (table show_settings), en JSON.
+    pub fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let raw: Option<String> = self.conn.query_row("SELECT value FROM show_settings WHERE key = ?1", params![key], |r| r.get(0)).optional()?;
+        Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+    }
+
+    pub fn set_setting<T: serde::Serialize>(&mut self, key: &str, value: &T) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO show_settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+            params![key, serde_json::to_string(value)?],
+        )?;
         self.dirty = true;
         Ok(())
     }
@@ -667,6 +806,53 @@ mod tests {
     }
 
     #[test]
+    fn sequence_survives_playlist_edits_and_save_and_goes_with_its_media() {
+        use luma_model::{Block, BlockKind, Interp, Rgb, SeqTrack, Sequence, TrackTarget};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.lumashow");
+        let mut s = ShowStore::new("S").unwrap();
+        let song = PlaylistItem {
+            id: "a".into(),
+            kind: MediaKind::Audio,
+            title: "Morceau".into(),
+            path_rel: None,
+            path_abs: Some("C:/m.wav".into()),
+            duration_ms: None,
+            volume: 100,
+            looped: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            light_mode: luma_model::LightMode::Sequence,
+            ai_settings: None,
+        };
+        s.save_playlist(std::slice::from_ref(&song)).unwrap();
+        let block = |id: &str, start: u64, kind: BlockKind| Block { id: id.into(), start_ms: start, duration_ms: 2000, kind, intensity: 80, fade_in_ms: 500, fade_out_ms: 0, interpolation: Interp::Smooth, locked: id == "b2" };
+        let seq = Sequence {
+            id: "seq1".into(),
+            item_id: "a".into(),
+            default_block_ms: 2000,
+            tracks: vec![
+                SeqTrack {
+                    id: "t1".into(),
+                    target: TrackTarget::Group { group_id: "grp-A".into() },
+                    blocks: vec![block("b1", 0, BlockKind::Color { color: Rgb::new(255, 0, 0) }), block("b2", 2000, BlockKind::Recorded { color: Rgb::new(0, 0, 255), keyframes: vec![(0, 10), (1000, 90)] })],
+                },
+                SeqTrack { id: "t2".into(), target: TrackTarget::Effect, blocks: vec![block("b3", 0, BlockKind::Effect { effect_id: "fx-1".into() })] },
+            ],
+        };
+        s.save_sequence("a", Some(&seq)).unwrap();
+        // Modifier la playlist puis enregistrer ne doit pas effacer la séquence (cascade).
+        s.save_playlist(&[PlaylistItem { volume: 50, ..song.clone() }]).unwrap();
+        s.save_as(&file).unwrap();
+        let back = ShowStore::open(&file).unwrap();
+        assert_eq!(back.load_sequence("a").unwrap(), Some(seq));
+        assert_eq!(back.load_playlist().unwrap()[0].light_mode, luma_model::LightMode::Sequence);
+        // Retirer le média retire sa séquence.
+        s.save_playlist(&[]).unwrap();
+        assert_eq!(s.load_sequence("a").unwrap(), None);
+    }
+
+    #[test]
     fn playlist_roundtrip_keeps_order_and_refuses_bad_items() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("p.lumashow");
@@ -682,6 +868,8 @@ mod tests {
             looped: false,
             fade_in_ms: 0,
             fade_out_ms: 3000,
+            light_mode: luma_model::LightMode::Ai,
+            ai_settings: Some(luma_model::AiSettings { nervousness: 80, ..Default::default() }),
         };
         let pause = PlaylistItem { id: "b".into(), kind: MediaKind::Pause, title: "Entracte".into(), path_rel: None, path_abs: None, duration_ms: None, volume: 100, ..song.clone() };
         let list = vec![pause.clone(), song.clone()];

@@ -4,6 +4,7 @@
 mod library;
 mod media;
 mod show;
+mod timeline;
 
 use luma_engine::runtime::Snapshot;
 use luma_engine::Command;
@@ -12,7 +13,9 @@ use luma_dmx::artnet::Node;
 use luma_dmx::usb::PortInfo;
 use luma_midi::{MidiPorts, MidiStatus};
 use media::{PendingLoad, PlaylistEntry, TransportView};
-use show::{AddFixtures, App, EffectsState, OutputChoice, OutputState, PatchView, RecoveryInfo, ShowInfo, WizardRow};
+use luma_model::Sequence;
+use show::{AddFixtures, AnalysisView, App, EffectsState, LiveConfig, LiveSource, LiveState, OutputChoice, OutputState, PatchView, PendingAnalysis, RecoveryInfo, ShowInfo, TimelineData, WizardRow};
+use timeline::{GenOptions, Imported};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -448,6 +451,114 @@ fn transport_master(state: State<AppState>, value: u8) -> Res<TransportView> {
     Ok(a.transport())
 }
 
+// ---------- Timeline, REC Lumière, analyse (lot 11) ----------
+
+/// Décode et analyse le média hors du verrou de l'application (quelques secondes pour un morceau).
+fn spawn_analysis(handle: AppHandle, job: Option<PendingAnalysis>) {
+    let Some(job) = job else { return };
+    let _ = std::thread::Builder::new().name("luma-analysis".into()).spawn(move || {
+        let t0 = std::time::Instant::now();
+        let r = luma_audio::Track::open(&job.path).map(|t| luma_audio::analysis::analyze(&t));
+        match &r {
+            Ok(a) => eprintln!("[luma] analyse : {} ({:?} BPM, {} temps, {} sections) en {} ms", job.path.display(), a.bpm, a.beats_ms.len(), a.sections.len(), t0.elapsed().as_millis()),
+            Err(e) => eprintln!("[luma] analyse impossible : {e}"),
+        }
+        if let Ok(mut a) = handle.state::<AppState>().app.lock() {
+            a.analysis_done(&job.item_id, r);
+        }
+    });
+}
+
+#[tauri::command]
+fn timeline_get(state: State<AppState>, item_id: String) -> Res<TimelineData> {
+    lock(&state)?.timeline(&item_id)
+}
+
+#[tauri::command]
+fn analysis_get(app: AppHandle, state: State<AppState>, item_id: String, retry: bool) -> Res<AnalysisView> {
+    let (view, job) = {
+        let mut a = lock(&state)?;
+        if retry { a.analysis_retry(&item_id)? } else { a.analysis_request(&item_id)? }
+    };
+    spawn_analysis(app, job);
+    Ok(view)
+}
+
+#[tauri::command]
+fn sequence_save(state: State<AppState>, item_id: String, sequence: Option<Sequence>) -> Res<Option<Sequence>> {
+    lock(&state)?.sequence_save(&item_id, sequence)
+}
+
+#[tauri::command]
+fn sequence_export(state: State<AppState>, item_id: String, path: PathBuf) -> Res<()> {
+    lock(&state)?.sequence_export(&item_id, &path)
+}
+
+#[tauri::command]
+fn sequence_import(state: State<AppState>, item_id: String, path: PathBuf) -> Res<Imported> {
+    lock(&state)?.sequence_import(&item_id, &path)
+}
+
+#[tauri::command]
+fn sequence_generate(state: State<AppState>, item_id: String, options: GenOptions) -> Res<Sequence> {
+    lock(&state)?.sequence_generate(&item_id, &options)
+}
+
+#[tauri::command]
+fn rec_start(state: State<AppState>, item_id: String, groups: Vec<String>, effects: bool, overwrite: bool) -> Res<()> {
+    lock(&state)?.rec_start(&item_id, groups, effects, overwrite)
+}
+
+/// Arrête le REC, attend la prise du moteur (sans tenir le verrou), puis l'ajoute à la séquence.
+#[tauri::command]
+async fn rec_stop(state: State<'_, AppState>, item_id: String) -> Res<Option<Sequence>> {
+    let (engine, before) = lock(&state)?.rec_stop()?;
+    let take = tauri::async_runtime::spawn_blocking(move || {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(t) = engine.snapshot().take.clone().filter(|t| Some(t.id) != before) {
+                return Ok(t);
+            }
+            if start.elapsed() > Duration::from_secs(2) {
+                return Err("le moteur n'a pas rendu l'enregistrement".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let r = lock(&state)?.rec_merge(&item_id, &take);
+    eprintln!("[luma] REC : {} blocs de {} à {} ms", take.blocks.len(), take.start_ms, take.end_ms);
+    r
+}
+
+// ---------- IA lumière et mode Live (lot 12) ----------
+
+#[tauri::command]
+fn live_get(state: State<AppState>) -> Res<LiveState> {
+    lock(&state)?.live_state()
+}
+
+#[tauri::command]
+fn live_set(state: State<AppState>, config: LiveConfig) -> Res<LiveState> {
+    lock(&state)?.live_set(config)
+}
+
+#[tauri::command]
+fn live_source(state: State<AppState>, source: Option<LiveSource>) -> Res<LiveState> {
+    let r = lock(&state)?.live_source(source);
+    match &r {
+        Ok(s) => eprintln!("[luma] source Live : {:?}", s.device),
+        Err(e) => eprintln!("[luma] source Live refusée : {e}"),
+    }
+    r
+}
+
+#[tauri::command]
+fn group_set_max(state: State<AppState>, id: String, level: u8) -> Res<PatchView> {
+    lock(&state)?.group_set_max(&id, level)
+}
+
 fn main() {
     let settings = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Luma").join("settings.json"));
     let mut app = App::start(settings).expect("démarrage du moteur");
@@ -554,21 +665,42 @@ fn main() {
             transport_toggle,
             transport_stop,
             transport_seek,
-            transport_master
+            transport_master,
+            timeline_get,
+            analysis_get,
+            sequence_save,
+            sequence_export,
+            sequence_import,
+            sequence_generate,
+            rec_start,
+            rec_stop,
+            live_get,
+            live_set,
+            live_source,
+            group_set_max
         ])
         .setup(|app| {
             // Enchaînement de la playlist : fin de morceau ou de pause → ligne suivante (20 fois par seconde).
+            // Puis la lumière suit le média en cours (séquence, IA par média).
             let h = app.handle().clone();
             std::thread::Builder::new().name("luma-playlist".into()).spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(50));
-                let next = match h.state::<AppState>().app.lock() {
-                    Ok(mut a) => a.transport_tick().unwrap_or_else(|e| {
-                        a.transport_error(e);
-                        None
-                    }),
-                    Err(_) => None,
+                let (next, job) = match h.state::<AppState>().app.lock() {
+                    Ok(mut a) => {
+                        let next = a.transport_tick().unwrap_or_else(|e| {
+                            a.transport_error(e);
+                            None
+                        });
+                        let job = a.light_tick().unwrap_or_else(|e| {
+                            eprintln!("[luma] lumière du média : {e}");
+                            None
+                        });
+                        (next, job)
+                    }
+                    Err(_) => (None, None),
                 };
                 spawn_load(h.clone(), next);
+                spawn_analysis(h.clone(), job);
             })?;
             // Sauvegarde automatique toutes les 30 s (en plus de celle qui suit chaque modification).
             let handle = app.handle().clone();

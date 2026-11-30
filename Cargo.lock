@@ -2168,6 +2168,8 @@ name = "luma-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "luma-model",
+ "rustfft",
  "serde",
  "symphonia",
  "tempfile",
@@ -2219,6 +2221,7 @@ version = "0.1.0"
 dependencies = [
  "luma-model",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
 ]

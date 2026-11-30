@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, FilePlus2, FolderSearch, Pause, Play, SkipBack, SkipForward, Square, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, FilePlus2, FolderSearch, GanttChart, Pause, Play, SkipBack, SkipForward, SlidersHorizontal, Square, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { NumberField } from "../components/Controls";
-import { Menu } from "../components/Overlays";
+import { FormDialog, Menu } from "../components/Overlays";
 import type { EngineLink } from "../engine/link";
-import type { PlaylistEntry, TransportView } from "../engine/types";
+import type { AiSettings, LightMode, PlaylistEntry, TransportView } from "../engine/types";
+import { AiSettingsForm } from "./LiveView";
 import { globalShortcutsAllowed } from "../lib/shortcuts";
 
 type Run = <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
@@ -15,9 +16,12 @@ const clock = (ms: number) => {
 };
 
 /** Playlist et transport (S04/S05) : médias audio, pauses, enchaînement automatique. */
-export function PlaylistView({ link, run }: { link: EngineLink; run: Run }) {
+export function PlaylistView({ link, run, onOpenTimeline }: { link: EngineLink; run: Run; onOpenTimeline: (itemId: string) => void }) {
   const [list, setList] = useState<PlaylistEntry[] | null>(null);
   const [t, setT] = useState<TransportView | null>(null);
+  const [aiFor, setAiFor] = useState<PlaylistEntry | null>(null);
+  // Brouillon des réglages IA du média ouvert : `null` = réglages généraux du show.
+  const [aiDraft, setAiDraft] = useState<AiSettings | null>(null);
 
   useEffect(() => {
     void run(link.playlist()).then((l) => l && setList(l));
@@ -167,6 +171,7 @@ export function PlaylistView({ link, run }: { link: EngineLink; run: Run }) {
                   <th className="px-2 py-2 font-semibold">Volume</th>
                   <th className="px-2 py-2 font-semibold">Fondus entrée / sortie (s)</th>
                   <th className="px-2 py-2 font-semibold">Boucle</th>
+                  <th className="px-2 py-2 font-semibold">Lumière</th>
                   <th className="px-2 py-2"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
@@ -238,6 +243,24 @@ export function PlaylistView({ link, run }: { link: EngineLink; run: Run }) {
                         <input type="checkbox" aria-label={`Boucler ${e.title}`} checked={e.loop} onChange={(ev) => void update(e, { loop: ev.target.checked })} className="size-4 accent-[var(--luma-accent)]" />
                       )}
                     </td>
+                    <td className="whitespace-nowrap px-2 py-1">
+                      {e.kind === "audio" && (
+                        <span className="inline-flex items-center gap-1">
+                          <select
+                            aria-label={`Lumière pendant ${e.title}`}
+                            value={e.light_mode}
+                            onChange={(ev) => void update(e, { light_mode: ev.target.value as LightMode })}
+                            className="h-8 rounded-sm border border-border-input bg-surface-3 px-1.5 text-text"
+                          >
+                            <option value="manual">Manuel</option>
+                            <option value="ai">IA</option>
+                            <option value="sequence">Séquence</option>
+                          </select>
+                          <IconButton label={`Réglages IA de ${e.title}`} icon={<SlidersHorizontal size={14} />} onClick={() => (setAiFor(e), setAiDraft(e.ai_settings))} />
+                          <IconButton label={`Timeline de ${e.title}`} icon={<GanttChart size={14} />} onClick={() => onOpenTimeline(e.id)} />
+                        </span>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap px-2 py-1 text-right">
                       <IconButton label={`Lire la ligne ${i + 1}`} icon={<Play size={14} />} onClick={() => void act(link.transportGo(i))} />
                       <IconButton label={`Monter la ligne ${i + 1}`} icon={<ArrowUp size={14} />} disabled={i === 0} onClick={async () => apply(await run(link.playlistMove(e.id, i - 1)))} />
@@ -251,6 +274,41 @@ export function PlaylistView({ link, run }: { link: EngineLink; run: Run }) {
           )}
         </div>
       </section>
+
+      <FormDialog
+        open={aiFor !== null}
+        onOpenChange={(o) => !o && (setAiFor(null), setAiDraft(null))}
+        title={`Réglages IA : ${aiFor?.title ?? ""}`}
+        description="Utilisés quand ce média est en mode lumière « IA ». Sinon, les réglages généraux de l'écran Live s'appliquent."
+        width={520}
+      >
+        {aiFor && (
+          <div className="flex flex-col gap-3 text-sm">
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={aiDraft === null}
+                onChange={async (ev) => setAiDraft(ev.target.checked ? null : (aiFor.ai_settings ?? (await link.live()).config.settings))}
+                className="size-4 accent-[var(--luma-accent)]"
+              />
+              Réglages généraux du show
+            </label>
+            {aiDraft && <AiSettingsForm value={aiDraft} onChange={setAiDraft} />}
+            <div className="flex justify-end">
+              <Button
+                variant="primary"
+                onClick={async () => {
+                  await update(aiFor, { ai_settings: aiDraft });
+                  setAiFor(null);
+                  setAiDraft(null);
+                }}
+              >
+                Enregistrer
+              </Button>
+            </div>
+          </div>
+        )}
+      </FormDialog>
     </div>
   );
 }

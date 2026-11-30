@@ -3,7 +3,7 @@
 // Ce n'est PAS le moteur : il reproduit grossièrement la couche « pads/faders » pour l'affichage.
 // La vérité (fusion, DMX, enregistrement) est le moteur Rust, testé par cargo test.
 import type { EngineLink } from "./link";
-import type { AddFixtures, ArtNetConfig, Command, Effect, EffectLayer, EffectsState, Fixture, FixtureSettings, Group, OutputState, Patch, PatchView, PlaylistEntry, Position, Profile, Snapshot, TransportView } from "./types";
+import type { AddFixtures, AiSettings, AnalysisView, ArtNetConfig, Command, Effect, EffectLayer, EffectsState, Fixture, FixtureSettings, Group, LiveConfig, OutputState, Patch, PatchView, PlaylistEntry, Position, Profile, Sequence, Snapshot, TransportView } from "./types";
 
 const IDLE: TransportView = { index: null, item_id: null, playing: false, loading: false, position_ms: 0, duration_ms: 0, pause_remaining_ms: null, waiting: false, master: 100, output: { device: null, error: null }, error: null };
 
@@ -35,6 +35,28 @@ const DEFAULT_ARTNET: ArtNetConfig = {
   routes: [1, 2, 3, 4].map((l) => ({ line: l, enabled: l === 1, luma_universe: l, artnet_universe: l - 1, node_ip: null })),
 };
 
+const AI_DEFAULT: AiSettings = { palette: ["#ff0000", "#0040ff", "#a000ff", "#ff6000"], colors_at_once: 2, nervousness: 50, move_speed: 40, move_amp: 40, strobe: "auto", drop: "white_flash" };
+// Morceau fictif : la forme d'onde et l'analyse sont synthétiques (aucun fichier n'est lu dans le navigateur).
+const DEMO_MS = 96_000;
+const DEMO_ITEM: PlaylistEntry = { id: "demo-song", kind: "audio", title: "Morceau de démonstration", path_rel: null, path_abs: "demo.wav", duration_ms: DEMO_MS, volume: 100, loop: false, fade_in_ms: 0, fade_out_ms: 0, light_mode: "manual", ai_settings: null, missing: false };
+function demoAnalysis(): AnalysisView {
+  const state = (ms: number) => (ms < 16_000 ? "calm" : ms < 32_000 ? "rise" : ms < 36_000 ? "drop" : ms < 64_000 ? "peak" : ms < 80_000 ? "beat" : "calm") as AnalysisView["sections"][number]["state"];
+  const peaks: number[] = [];
+  for (let i = 0; i < DEMO_MS / 10; i++) {
+    const ms = i * 10;
+    const env = { calm: 0.25, rise: 0.25 + 0.5 * ((ms - 16_000) / 16_000), drop: 1, peak: 0.9, beat: 0.65 }[state(ms)];
+    const kick = Math.exp(-((ms % 500) / 60));
+    const a = Math.min(1, env * (0.45 + 0.55 * kick) * (0.85 + 0.15 * Math.sin(i * 1.7)));
+    peaks.push(Math.round(-a * 127), Math.round(a * 127));
+  }
+  return {
+    status: "ready", error: null, duration_ms: DEMO_MS, bpm: 120,
+    beats_ms: Array.from({ length: DEMO_MS / 500 }, (_, k) => k * 500),
+    sections: [0, 16_000, 32_000, 36_000, 64_000, 80_000].map((start_ms) => ({ start_ms, state: state(start_ms) })),
+    peaks,
+  };
+}
+
 const GROUPS: [string, string][] = [["A", "Face"], ["B", "Latéraux"], ["C", "Contre"], ["D", "Douche 1"], ["E", "Douche 2"], ["F", "Douche 3"]];
 const ROW_Y: Record<string, number> = { "grp-A": 0.85, "grp-B": 0.55, "grp-C": 0.15, "grp-D": 0.35, "grp-E": 0.5, "grp-F": 0.65, "grp-G": 0.25, "grp-H": 0.75 };
 
@@ -47,7 +69,9 @@ export function browserPreviewLink(): EngineLink {
   const st = new Map<string, { level: number; muted: boolean; color: string; seq: number }>();
   let seq = 0, page = 1, master = 100, blackout = false, ticks = 0, n = 0;
   let fx: EffectsState = { effects: structuredClone(FACTORY), slots: FACTORY.map((e) => e.id) };
-  let fxOn: number[] = [], speed = 50, stack = false, positions: Position[] = [], playlist: PlaylistEntry[] = [];
+  let fxOn: number[] = [], speed = 50, stack = false, positions: Position[] = [], playlist: PlaylistEntry[] = [structuredClone(DEMO_ITEM)];
+  const sequences = new Map<string, Sequence>();
+  let live: LiveConfig = { mode: "manual", settings: structuredClone(AI_DEFAULT) };
   const pos = new Map<string, { pan: number; tilt: number }>();
   const g = (id: string) => st.get(id) ?? (st.set(id, { level: 0, muted: false, color: "#ffffff", seq: 0 }), st.get(id)!);
   const colGroup = (col: number): Group | undefined => (page === 1 ? [...patch.groups].sort((a, b) => a.sort_order - b.sort_order).slice(0, 6)[col - 1] : undefined);
@@ -85,6 +109,9 @@ export function browserPreviewLink(): EngineLink {
     }),
     output: { name: "Simulation", status: "simulation", frames_sent: ticks, last_error: null },
     stats: { fps: 40, ticks, max_late_us: 0, avg_late_us: 0 },
+    media_ms: null,
+    rec: null,
+    live: { mode: live.mode, state: "calm", bpm: 0, level: 0, bass: 0, beats: 0, silent: true },
   });
 
   const apply = (c: Command) => {
@@ -255,7 +282,7 @@ export function browserPreviewLink(): EngineLink {
     playlist: async () => structuredClone(playlist),
     playlistAdd: async () => { throw new Error(NOT_HERE); },
     async playlistAddPause(durationMs) {
-      playlist.push({ id: `pause-${++n}`, kind: "pause", title: durationMs === null ? "Pause (attend Continuer)" : `Pause ${durationMs / 1000} s`, path_rel: null, path_abs: null, duration_ms: durationMs, volume: 100, loop: false, fade_in_ms: 0, fade_out_ms: 0, missing: false });
+      playlist.push({ id: `pause-${++n}`, kind: "pause", title: durationMs === null ? "Pause (attend Continuer)" : `Pause ${durationMs / 1000} s`, path_rel: null, path_abs: null, duration_ms: durationMs, volume: 100, loop: false, fade_in_ms: 0, fade_out_ms: 0, light_mode: "manual", ai_settings: null, missing: false });
       return structuredClone(playlist);
     },
     async playlistUpdate(item) { playlist = playlist.map((p) => (p.id === item.id ? { ...p, ...item, missing: p.missing } : p)); return structuredClone(playlist); },
@@ -269,5 +296,42 @@ export function browserPreviewLink(): EngineLink {
     transportStop: async () => IDLE,
     transportSeek: async () => IDLE,
     transportMaster: async () => IDLE,
+    // Timeline : édition réelle en mémoire ; lecture, REC et fichiers seulement dans l'application de bureau.
+    async timeline(itemId) {
+      const item = playlist.find((p) => p.id === itemId);
+      if (!item) throw new Error("média introuvable dans la playlist");
+      const { missing, ...rest } = item;
+      return { item: rest, missing, sequence: structuredClone(sequences.get(itemId) ?? null), memories: [], positions: structuredClone(positions), effects: structuredClone(fx.effects) };
+    },
+    analysis: async () => demoAnalysis(),
+    async sequenceSave(itemId, seq) {
+      if (seq) sequences.set(itemId, { ...structuredClone(seq), item_id: itemId });
+      else sequences.delete(itemId);
+      playlist = playlist.map((p) => (p.id === itemId ? { ...p, light_mode: seq && seq.tracks.some((t) => t.blocks.length) ? "sequence" : p.light_mode === "sequence" ? "manual" : p.light_mode } : p));
+      return structuredClone(sequences.get(itemId) ?? null);
+    },
+    pickSeqPath: async () => null,
+    sequenceExport: async () => { throw new Error(NOT_HERE); },
+    sequenceImport: async () => { throw new Error(NOT_HERE); },
+    async sequenceGenerate(itemId, o) {
+      if (!o.groups.length) throw new Error("choisissez au moins un groupe");
+      const colors = o.rainbow ? PALETTE.slice(1) : live.settings.palette;
+      return {
+        id: `seq-${++n}`, item_id: itemId, default_block_ms: 2000,
+        tracks: o.groups.map((group_id, gi) => ({
+          id: `trk-${++n}`, kind: "group" as const, group_id,
+          blocks: Array.from({ length: DEMO_MS / 2000 }, (_, k) => ({
+            id: `blk-${++n}`, kind: "color" as const, color: colors[(k + gi) % colors.length], start_ms: k * 2000, duration_ms: 2000,
+            intensity: k < 8 ? 40 : 90, fade_in_ms: k < 8 ? 1000 : 0, fade_out_ms: 0, interpolation: "smooth" as const, locked: false,
+          })),
+        })),
+      };
+    },
+    recStart: async () => { throw new Error(NOT_HERE); },
+    recStop: async () => { throw new Error(NOT_HERE); },
+    live: async () => ({ config: structuredClone(live), source: null, device: null, inputs: ["Microphone (aperçu)"], midi_inputs: [], error: null, media_ai: false }),
+    async liveSet(config) { live = structuredClone(config); return this.live(); },
+    liveSource: async (src) => { if (src) throw new Error(NOT_HERE); return { config: structuredClone(live), source: null, device: null, inputs: [], midi_inputs: [], error: null, media_ai: false }; },
+    async groupSetMax(id, level) { patch.groups.find((x) => x.id === id)!.max_level = level; return view(); },
   };
 }

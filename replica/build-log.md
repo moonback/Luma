@@ -85,7 +85,8 @@
 ## 2026-11-29 : sauvegarde automatique et mémoires
 
 - **Sauvegarde automatique** :
-  - une copie atomique du show est faite après chaque modification et toutes les 30 s, dans `%LOCALAPPDATA%\Lumaecovery` ;
+  - une copie atomique du show est faite après chaque modification et toutes les 30 s, dans `%LOCALAPPDATA%\Luma
+ecovery` ;
   - au démarrage, une copie laissée par un arrêt brutal est proposée. Le choix est explicite : « Récupérer » ou « Supprimer la copie » ; Échap ne décide rien ;
   - tant que la question n'est pas tranchée, aucune nouvelle copie n'écrase l'ancienne ;
   - enregistrer, ouvrir ou créer un show supprime la copie ;
@@ -170,3 +171,27 @@
 - **Vérifié dans l'aperçu à 1280×720** : écran Playlist avec pauses, en-tête sans débordement. Capture : `clone-screens/S04-playlist-lot10.jpg`.
 - **Non vérifié** : aucun MP3, FLAC, AAC ni OGG réel décodé (seul le WAV est testé) ; rien n'a été écouté ni cliqué dans la fenêtre Tauri (le navigateur n'accède pas aux fichiers).
 - **Non fait** (voir `ROADMAP.md`) : vidéo, mode lumière par média, horloge maître du moteur, « avec le son précédent », glisser-déposer, cartouches, départ programmé.
+
+## 2026-11-30 : lots 11 et 12 (timeline, REC Lumière, analyse audio, IA lumière, Live)
+
+- **Store** :
+  - **défaut corrigé** : `save_playlist` supprimait puis réinsérait les lignes ; avec les clés étrangères, chaque Ctrl+S aurait effacé les séquences (ON DELETE CASCADE). Mise à jour en place, test `sequence_survives_playlist_edits_and_save_and_goes_with_its_media` ;
+  - séquences dans `sequences` / `seq_tracks` / `seq_blocks`, `light_mode` et `ai_settings` par média, mode Live dans `show_settings` ; schéma inchangé (version 1).
+- **Moteur** :
+  - couche 2 (`timeline.rs`, fonctions pures de (séquence, t)) et couche 3 (`ai.rs`, règles déterministes) ;
+  - LTP par ordre d'activation entre timeline, IA et manuel : override temporaire, « Retour séquence » ;
+  - REC dans le moteur : il enregistre le jeu manuel, pas la sortie fusionnée (sinon la timeline se réenregistrerait) ;
+  - horloge maître : la position du lecteur est publiée dans un atomique et lue avant chaque tick, sans verrou (le fil audio ne bloque jamais).
+- **Audio** : analyse (`rustfft`), capture loopback / entrée, horloge partagée ; **MIDI** : MIDI Clock.
+- **Application** : séquence et IA appliquées au changement de média (fil à 20 Hz), analyse hors verrou, REC (attente de la prise hors verrou), import `.lumaseq` revérifié, génération automatique, plafonds par groupe.
+- **Interface** : écrans Timeline (canvas) et Live, colonne Lumière et réglages IA par média dans la Playlist ; en-tête compacté pour tenir à 1280 px avec 7 écrans.
+- **Revue avant livraison** : « Retour séquence » ne remet plus à zéro l'ordre du manuel (les pads restaient éteints et la couleur LTP entre groupes changeait) ; un REC « écraser » interrompu par un saut dans le morceau ne vide que les plages parcourues ; dans la timeline, les éditions rapides d'un même champ forment un seul Ctrl+Z et l'enregistrement est différé de 300 ms (purgé avant lecture, REC, export, import et en quittant l'écran).
+- **Tests** : 158 tests Rust, 0 échec (dont `rec_gap_keeps_manual`, `black_block_forces_dark`, `manual_override_returns_to_timeline`, `fade_restarts_from_reached_state`, `ai_group_cap` de `architecture.md` § 5.3). Clippy : aucun avertissement venant du nouveau code. `pnpm --dir ui build` sans erreur. Application de bureau lancée : journal sans erreur.
+- **Essai réel** : V1 résolue, un son de 220 Hz joué par le lecteur est recapturé en loopback (50 mesures en 1,5 s), test `loopback_captures_what_the_computer_plays` (ignoré par défaut, il joue un son).
+- **Vérifié dans l'aperçu navigateur** : timeline (peinture, génération, sélection, inspecteur, couper, zoom, déplacement au clavier à la ms, annuler/rétablir), écran Live, colonne Lumière et réglages IA par média. Captures : `clone-screens/S32-timeline-lot11.jpg`, `S37-live-lot12.jpg` (rendu 1280×720 réduit à 800×450 par le panneau).
+- **Non vérifié** :
+  - aucun vrai morceau analysé (BPM et sections testés sur signaux synthétiques) ;
+  - rien cliqué dans la fenêtre Tauri (lecture avec séquence, REC, Live) : la logique est couverte par les tests `luma-app`, l'aperçu navigateur simule l'analyse et ne joue rien ;
+  - micro réel et MIDI Clock réel non essayés.
+- **Fonctionnalités indispensables** (79) : 43 faites, 31 partielles, 5 à faire.
+

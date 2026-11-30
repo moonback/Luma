@@ -75,8 +75,8 @@ Export / import d'un cue,live,could,yes,no,
 Mémoires par défaut (une colonne par groupe),live,should,yes,no,
 Bouton multifonction TAP / GO / FLASH / FLASH KILL / PAGE+1,live,should,yes,partial,"TAP, FLASH, FLASH KILL, PAGE +1 (rôle gardé par poste) ; pas GO (pas encore de cues)"
 TAP tempo pour la vitesse des effets,live,must,yes,yes,"moyenne sur 4 intervalles, horloge du moteur ; testé moteur"
-Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,"couches 1, 4 (dont position XY), 5, 6 (effets), 7 (FLASH, FLASH KILL) et 8 ; timeline, IA et overrides de séquence à venir"
-Override manuel temporaire pendant la lecture d'une séquence,engine,should,yes,no,
+Moteur de fusion / priorités (manuel / mémoires / effets / timeline / IA / override),engine,must,yes,partial,couches 1 à 8 : timeline (couche 2) et IA (couche 3) en LTP par ordre d'activation face au manuel ; l'override rend la main sans fondu
+Override manuel temporaire pendant la lecture d'une séquence,engine,should,yes,yes,un fader ou un pad touché pendant la lecture l'emporte jusqu'au bloc suivant ; « Retour séquence » et CLEAR rendent la main ; testé moteur (manual_override_returns_to_timeline)
 Effets exclusifs ou superposés,engine,should,yes,yes,"exclusifs par défaut, option Superposer ; testé moteur"
 Éditeur d'effets à couches,effects,must,yes,yes,"écran Effets : 1 à 8 couches, enregistrées dans le show"
 Formes : sinus / flash / triangle / montée / descente / un par un / aléatoire / fixe,effects,must,yes,yes,"toutes, testées moteur (sinus, flash, un par un, aléatoire déterministe…)"
@@ -104,7 +104,7 @@ Entrée page web dans la playlist,player,could,yes,no,
 Réordonner par glisser-déposer / PageUp/PageDown / Espace,player,must,yes,partial,"monter / descendre par ligne, Espace = lecture/pause ; pas de glisser-déposer, PageUp/PageDown gardés pour les pages de la console"
 Volume par média + master,player,must,yes,yes,"volume par ligne (suit en direct) + volume général"
 Boucle / fondu d'entrée-sortie / lancer avec le son précédent,player,should,yes,partial,"boucle, fondus d'entrée et de sortie ; pas « lancer avec le son précédent »"
-Mode lumière par média (Manuel / IA / Séquence) appliqué au changement,player,must,yes,no,
+Mode lumière par média (Manuel / IA / Séquence) appliqué au changement,player,must,yes,yes,"colonne Lumière de la playlist ; séquence chargée et IA par média appliquées au changement de morceau ; testé (sequence_plays_with_its_media, media_ai_drives_the_engine…)"
 Lumière entre deux médias (Clear / Enchaîné),player,could,yes,no,
 Fichier déplacé : localiser le fichier,player,should,yes,yes,"chemin relatif au show (dossier déplacé avec ses médias) puis absolu ; « Localiser » si introuvable ; testé app"
 Sortie vidéo plein écran sur 2e écran,player,should,yes,no,
@@ -112,38 +112,38 @@ Paramétrage sortie vidéo (position / taille / warp 4 coins / luminosité),play
 Synchro lumière/vidéo (décalage ms),player,could,yes,no,
 4 cartouches (avec option superposition),player,could,yes,no,
 Départ programmé à heure fixe,player,could,yes,no,
-Éditeur de timeline : pistes par groupe,timeline,must,yes,no,
-Pistes par projecteur / effet / séquence,timeline,should,yes,no,
-Forme d'onde + beats détectés sous la timeline,timeline,must,yes,no,
-Blocs couleur / bicouleur / mémoire / position / effet / noir,timeline,must,yes,no,
-Glisser-déposer depuis la bibliothèque,timeline,must,yes,no,
-Déplacer / étirer / couper en 2 / copier vers / supprimer un bloc,timeline,must,yes,no,
-Fade in / fade out / fondu enchaîné par bloc,timeline,must,yes,no,
-Interpolation instantanée / linéaire / fondu,timeline,must,yes,no,
-Verrouiller un bloc,timeline,could,yes,no,
-Mode peinture (bloc par clic),timeline,could,yes,no,
-Zoom à la milliseconde (Shift+molette),timeline,must,yes,no,
-Lecture synchronisée sur la position du média (pause / saut),timeline,must,yes,no,
-REC Lumière live : actions converties en blocs,timeline,must,yes,no,
-Passes d'enregistrement multiples (écraser ou ajouter par piste),timeline,should,yes,no,
-Annuler / rétablir dans la timeline,timeline,must,yes,no,
-Export / import d'une séquence,timeline,should,yes,no,MyStrow = .lrec; format différent
-Génération automatique d'une séquence (dominante / arc-en-ciel / pistes),ai,should,yes,no,algorithme non documenté: à observer dans l'app
-Analyse spectrale par bandes (basses / médiums / aigus) + RMS,audio,must,yes,no,
-Détection BPM 40-200 en continu,audio,must,yes,no,
-Détection des sections (calme / beat / montée / drop / peak),audio,should,yes,no,
-Pré-analyse du fichier de la playlist (beats calés),audio,should,yes,no,
-Capture du son de l'ordinateur (loopback WASAPI),audio,must,yes,no,
-Entrée micro / ligne,audio,must,yes,no,
-Source MIDI Clock (tempo d'un logiciel DJ),audio,should,yes,no,
-IA Lumière par média : couleurs / intensités / transitions générées depuis l'audio,ai,must,yes,no,moteur de règles; pas de ML annoncé
-Réglages IA par média (palette / nervosité / changement / strobe / lyres),ai,should,yes,no,
-Effet DROP (flash blanc / color explosion / blackout punch / strobe / laser scan),ai,should,yes,no,
-Plafond de niveau par groupe en mode IA,ai,should,yes,no,
-Mode Live (MUSICAL / AMBIANCE / MANUEL) sur n'importe quelle source,ai,must,yes,no,
+Éditeur de timeline : pistes par groupe,timeline,must,yes,yes,"canvas, une piste par groupe non vide ; vérifié dans l'aperçu navigateur à 1280×720"
+Pistes par projecteur / effet / séquence,timeline,should,yes,partial,pistes projecteur (ajoutées à la demande) et piste Effets ; pas de piste « séquence » à part
+Forme d'onde + beats détectés sous la timeline,timeline,must,yes,yes,"min/max par 10 ms, temps et sections colorées sous les pistes"
+Blocs couleur / bicouleur / mémoire / position / effet / noir,timeline,must,yes,yes,plus les blocs « enregistré » du REC ; testés moteur
+Glisser-déposer depuis la bibliothèque,timeline,must,yes,partial,on choisit dans la bibliothèque puis on clique ou peint sur la piste (ou Entrée au clavier) ; pas de glisser depuis la liste
+Déplacer / étirer / couper en 2 / copier vers / supprimer un bloc,timeline,must,yes,yes,souris et clavier (Alt : à la milliseconde) ; « copier vers » = copier puis coller au curseur
+Fade in / fade out / fondu enchaîné par bloc,timeline,must,yes,yes,le fondu d'entrée part de l'état atteint (bloc précédent) : fondu enchaîné ; testé (fade_restarts_from_reached_state)
+Interpolation instantanée / linéaire / fondu,timeline,must,yes,yes,"instantanée, linéaire, lissée (smoothstep)"
+Verrouiller un bloc,timeline,could,yes,yes,L ; un bloc verrouillé résiste aussi au REC « écraser »
+Mode peinture (bloc par clic),timeline,could,yes,yes,P ; cliquer-glisser pose des blocs à la suite
+Zoom à la milliseconde (Shift+molette),timeline,must,yes,yes,Ctrl+molette ou + / − jusqu'à 2 px par ms ; Alt+flèches déplace d'1 ms
+Lecture synchronisée sur la position du média (pause / saut),timeline,must,yes,yes,"position du lecteur publiée dans un atomique, lue avant chaque tick du moteur (horloge maître) ; pause et saut suivis"
+REC Lumière live : actions converties en blocs,timeline,must,yes,yes,"pads, faders et effets E1–E8 des pistes armées deviennent des blocs (couleur ou enregistré) ; testé de bout en bout ; mémoires non enregistrées"
+Passes d'enregistrement multiples (écraser ou ajouter par piste),timeline,should,yes,yes,"écraser (plage vidée, blocs verrouillés gardés) ou ajouter ; testé"
+Annuler / rétablir dans la timeline,timeline,must,yes,yes,"Ctrl+Z / Ctrl+Y, 100 états"
+Export / import d'une séquence,timeline,should,yes,yes,"format .lumaseq (JSON) ; import revérifié, références absentes écartées et signalées ; testé"
+Génération automatique d'une séquence (dominante / arc-en-ciel / pistes),ai,should,yes,yes,"par règles sur l'analyse : bloc par mesure, intensités par section, noir avant le drop, effets sur drop et pic ; testé sur analyse synthétique"
+Analyse spectrale par bandes (basses / médiums / aigus) + RMS,audio,must,yes,yes,"FFT 2048 / saut 512 (rustfft), graves 20–250 Hz, médiums 250 Hz–4 kHz, aigus 4–20 kHz, RMS ; testé sur sinus"
+Détection BPM 40-200 en continu,audio,must,yes,yes,"autocorrélation des onsets ; 72, 120 et 174 BPM retrouvés à ±1 sur pistes de clics ; en continu ±2 à 128 BPM ; non essayé sur de vrais morceaux"
+Détection des sections (calme / beat / montée / drop / peak),audio,should,yes,partial,"règles sur l'énergie lissée (calme, beat, montée, drop, pic) ; testé sur signal synthétique seulement"
+Pré-analyse du fichier de la playlist (beats calés),audio,should,yes,partial,"à l'ouverture de la timeline ou d'un média en mode IA, hors verrou ; cache en mémoire, pas encore dans media_analysis"
+Capture du son de l'ordinateur (loopback WASAPI),audio,must,yes,yes,loopback WASAPI via cpal (flux d'entrée sur la sortie par défaut) ; V1 vérifiée le 30/11/2026 sur la machine de développement
+Entrée micro / ligne,audio,must,yes,partial,liste des entrées et capture cpal ; aucun micro réel essayé
+Source MIDI Clock (tempo d'un logiciel DJ),audio,should,yes,partial,"24 impulsions par temps, Start/Stop/Continue, BPM lissé sur 2 temps ; testé sans matériel ; non essayé avec loopMIDI ou un logiciel DJ"
+IA Lumière par média : couleurs / intensités / transitions générées depuis l'audio,ai,must,yes,yes,"couche 3 : règles sur les mesures de la pré-analyse, à la position du lecteur ; testé"
+Réglages IA par média (palette / nervosité / changement / strobe / lyres),ai,should,yes,yes,"palette 1–8, couleurs simultanées, nervosité, vitesse et amplitude des lyres, strobe ; réglages généraux sinon"
+Effet DROP (flash blanc / color explosion / blackout punch / strobe / laser scan),ai,should,yes,yes,"6 effets écrits pour Luma : flash blanc, stroboscope, noir puis plein feu, chenillard, complémentaire, arc-en-ciel"
+Plafond de niveau par groupe en mode IA,ai,should,yes,yes,"max_level du groupe, réglable dans l'écran Live ; testé (ai_group_cap)"
+Mode Live (MUSICAL / AMBIANCE / MANUEL) sur n'importe quelle source,ai,must,yes,yes,"son de l'ordinateur, entrée ou MIDI Clock ; mode enregistré dans le show"
 Onglets Live couleurs / mouvement / dimmer / gobo / strob / spécial / séquence,ai,should,yes,no,
-Mouvement AUTO des lyres calé sur le tempo,ai,could,yes,no,
-Limiter les groupes pilotés par l'IA,ai,should,yes,no,
+Mouvement AUTO des lyres calé sur le tempo,ai,could,yes,yes,"figure en 8 temps au tempo détecté, vitesse et amplitude réglables"
+Limiter les groupes pilotés par l'IA,ai,should,yes,partial,plafond à 0 % = groupe hors IA ; pas de case à cocher dédiée
 Contrôle MIDI : détection des ports et entrée notes/CC,midi,must,yes,partial,ports listés (testé sur cette machine : aucune entrée MIDI) ; notes/CC → commandes testées par fonctions ; profil APC uniquement ; jamais testé avec un contrôleur
 AKAI APC mini mk2 reconnu automatiquement (pads / faders / mute),midi,must,yes,partial,"détection au démarrage par nom de port + identification MIDI (Connecté seulement sur réponse) ; correspondance d'après la description publique du protocole, à confirmer ; aucun APC branché le 2026-11-29"
 Retour LED RGB des pads de l'APC mini mk2,midi,must,yes,partial,"SysEx RGB par pad, envoi des seuls changements ~25 Hz, LED éteintes à la déconnexion ; format SysEx à confirmer sur le contrôleur et la doc Akai"
@@ -168,7 +168,7 @@ Import de scène GLB / GLTF,stage-3d,could,yes,no,
 Écrans vidéo dans le décor (média en cours),stage-3d,could,yes,no,
 Ambiance salle et qualité de rendu,stage-3d,could,yes,no,
 Machine à fumée avec jet visible,stage-3d,could,yes,no,
-Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,partial,"patch, groupes, mémoires, effets, boutons E1–E8, positions, playlist ; séquences à venir"
+Enregistrer / ouvrir un show (playlist + patch + mémoires + séquences + effets),project,must,yes,yes,"patch, groupes, mémoires, effets, boutons E1–E8, positions, playlist, séquences, mode Live"
 Chemins médias relatifs / portabilité du show,project,should,yes,no,
 Versionnage du format et migration,project,should,no,no,ajout propre au clone
 Sauvegarde auto / récupération après crash,project,should,no,yes,"copie après chaque modification + toutes les 30 s dans %LOCALAPPDATA%\Lumaecovery ; proposée au démarrage, choix explicite ; testé (plantage simulé)"

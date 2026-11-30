@@ -45,6 +45,25 @@ export interface Snapshot {
   fixtures: FixtureView[];
   output: { name: string; status: LinkStatus; frames_sent: number; last_error: string | null };
   stats: { fps: number; ticks: number; max_late_us: number; avg_late_us: number };
+  media_ms: number | null; // horloge maître (position du média), null hors lecture
+  rec: RecView | null;
+  live: LiveView;
+}
+export interface RecView {
+  groups: string[];
+  effects: boolean;
+  overwrite: boolean;
+  start_ms: number | null;
+  blocks: number;
+}
+export interface LiveView {
+  mode: LiveMode;
+  state: MusicState;
+  bpm: number;
+  level: number;
+  bass: number;
+  beats: number;
+  silent: boolean;
 }
 
 export type Command =
@@ -64,7 +83,8 @@ export type Command =
   | { type: "position_xy"; fixtures: string[]; pan: number; tilt: number; sym?: boolean }
   | { type: "flash"; down: boolean }
   | { type: "flash_kill"; down: boolean }
-  | { type: "position_recall"; id: string };
+  | { type: "position_recall"; id: string }
+  | { type: "seq_resume" };
 
 export type Attr =
   | "dimmer" | "red" | "green" | "blue" | "white" | "amber" | "uv" | "strobe"
@@ -266,6 +286,8 @@ export interface PlaylistItem {
   loop: boolean;
   fade_in_ms: number;
   fade_out_ms: number;
+  light_mode: LightMode;
+  ai_settings: AiSettings | null; // null = réglages généraux du show
 }
 export interface PlaylistEntry extends PlaylistItem {
   missing: boolean;
@@ -282,4 +304,89 @@ export interface TransportView {
   master: number;
   output: { device: string | null; error: string | null };
   error: string | null;
+}
+
+// --- Timeline (lot 11) ---
+export type LightMode = "manual" | "ai" | "sequence";
+export type Interp = "step" | "linear" | "smooth";
+export type BlockKind =
+  | { kind: "color"; color: Hex }
+  | { kind: "bicolor"; color1: Hex; color2: Hex }
+  | { kind: "memory"; memory_id: string }
+  | { kind: "position"; position_id: string }
+  | { kind: "effect"; effect_id: string }
+  | { kind: "black" }
+  | { kind: "recorded"; color: Hex; keyframes: [number, number][] };
+export type Block = BlockKind & {
+  id: string;
+  start_ms: number;
+  duration_ms: number;
+  intensity: number; // 0..100
+  fade_in_ms: number;
+  fade_out_ms: number;
+  interpolation: Interp;
+  locked: boolean;
+};
+export type TrackTarget = { kind: "group"; group_id: string } | { kind: "fixture"; fixture_id: string } | { kind: "effect" };
+export type SeqTrack = TrackTarget & { id: string; blocks: Block[] };
+export interface Sequence {
+  id: string;
+  item_id: string;
+  default_block_ms: number;
+  tracks: SeqTrack[];
+}
+export interface TimelineData {
+  item: PlaylistItem;
+  missing: boolean;
+  sequence: Sequence | null;
+  memories: Memory[];
+  positions: Position[];
+  effects: Effect[];
+}
+export type MusicState = "calm" | "beat" | "rise" | "drop" | "peak";
+export interface AnalysisView {
+  status: "pending" | "ready" | "error";
+  error: string | null;
+  duration_ms: number;
+  bpm: number | null;
+  beats_ms: number[];
+  sections: { start_ms: number; state: MusicState }[];
+  peaks: number[]; // min, max… par 10 ms (×127)
+}
+export interface Imported {
+  sequence: Sequence;
+  dropped: number;
+}
+export interface GenOptions {
+  rainbow: boolean;
+  groups: string[];
+  effects: boolean;
+}
+
+// --- IA lumière et mode Live (lot 12) ---
+export type LiveMode = "musical" | "ambiance" | "manual";
+export type StrobeMode = "off" | "auto" | "continuous";
+export type DropFx = "white_flash" | "strobe" | "black_then_full" | "chase" | "complement" | "rainbow";
+export interface AiSettings {
+  palette: Hex[];
+  colors_at_once: number; // 1..3
+  nervousness: number; // 0..100
+  move_speed: number;
+  move_amp: number;
+  strobe: StrobeMode;
+  drop: DropFx;
+}
+export interface LiveConfig {
+  mode: LiveMode;
+  settings: AiSettings;
+}
+export type LiveSource = { kind: "system" } | { kind: "input"; name: string } | { kind: "midi_clock"; port: string };
+export interface LiveState {
+  config: LiveConfig;
+  source: LiveSource | null;
+  device: string | null;
+  inputs: string[];
+  midi_inputs: string[];
+  error: string | null;
+  media_ai: boolean;
 }

@@ -5,9 +5,12 @@
 //! qui servira d'horloge maître au moteur (timeline, lot 11).
 //! La sortie cpal vit dans son propre fil : sous Windows, un flux cpal ne change pas de fil.
 
+pub mod analysis;
+pub mod capture;
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -100,7 +103,12 @@ pub struct Deck {
     master: f32,
     fade_in_ms: u32,
     fade_out_ms: u32,
+    /// Horloge maître publiée pour le moteur (ms ; `NO_CLOCK` sans morceau), lue sans verrou.
+    clock: Arc<AtomicU64>,
 }
+
+/// Aucun morceau chargé : la timeline se tait.
+pub const NO_CLOCK: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct DeckStatus {
@@ -124,7 +132,20 @@ pub struct Cue {
 
 impl Deck {
     pub fn new() -> Self {
-        Self { volume: 1.0, master: 1.0, ..Default::default() }
+        Self { volume: 1.0, master: 1.0, clock: Arc::new(AtomicU64::new(NO_CLOCK)), ..Default::default() }
+    }
+
+    /// L'horloge partagée : la position en ms tant qu'un morceau est chargé (lecture ou pause).
+    pub fn clock(&self) -> Arc<AtomicU64> {
+        self.clock.clone()
+    }
+
+    fn publish(&self) {
+        let ms = match &self.track {
+            Some(t) => (self.pos * 1000.0 / t.rate as f64) as u64,
+            None => NO_CLOCK,
+        };
+        self.clock.store(ms, Ordering::Relaxed);
     }
 
     pub fn load(&mut self, track: Arc<Track>, cue: Cue) {
@@ -136,10 +157,13 @@ impl Deck {
         self.looped = cue.looped;
         self.fade_in_ms = cue.fade_in_ms;
         self.fade_out_ms = cue.fade_out_ms;
+        self.publish();
     }
 
     pub fn unload(&mut self) {
-        *self = Self { master: self.master, ..Self::new() };
+        // L'horloge reste la même (le moteur la tient) : seule sa valeur change.
+        *self = Self { master: self.master, clock: self.clock.clone(), ..Self::new() };
+        self.publish();
     }
 
     pub fn play(&mut self) {
@@ -157,6 +181,7 @@ impl Deck {
             self.pos = (ms as f64 * t.rate as f64 / 1000.0).min(t.frames() as f64);
             self.ended = false;
         }
+        self.publish();
     }
 
     pub fn set_master(&mut self, v: f32) {
@@ -182,6 +207,11 @@ impl Deck {
     /// Remplit `out` (entrelacé, `channels` voies à `rate` Hz). Silence si rien ne joue.
     pub fn fill(&mut self, out: &mut [f32], channels: usize, rate: u32) {
         out.fill(0.0);
+        self.render(out, channels, rate);
+        self.publish();
+    }
+
+    fn render(&mut self, out: &mut [f32], channels: usize, rate: u32) {
         let Some(t) = self.track.clone() else { return };
         if !self.playing || channels == 0 || rate == 0 {
             return;
@@ -260,6 +290,11 @@ impl Default for Player {
 impl Player {
     pub fn new() -> Self {
         Self { deck: Arc::new(Mutex::new(Deck::new())), output: None }
+    }
+
+    /// Horloge maître du moteur (position du morceau en ms).
+    pub fn clock(&self) -> Arc<AtomicU64> {
+        self.deck().clock()
     }
 
     /// Accès au deck (chargement, transport). Le verrou est tenu très brièvement.
@@ -464,6 +499,45 @@ pub(crate) mod tests {
         assert_eq!(out[5], 1.0, "à 500 ms : entrée finie, sortie pas commencée");
         assert!((out[7] - 0.6).abs() < 1e-6, "à 700 ms : fondu de sortie à 60 % : {}", out[7]);
         assert!(out[9] < 0.25, "fin du fondu de sortie : {}", out[9]);
+    }
+
+    #[test]
+    fn clock_follows_load_play_seek_and_unload() {
+        let mut d = Deck::new();
+        let clock = d.clock();
+        assert_eq!(clock.load(Ordering::Relaxed), NO_CLOCK);
+        d.load(mono(&[0.0; 100], 100), CUE);
+        assert_eq!(clock.load(Ordering::Relaxed), 0);
+        d.play();
+        d.fill(&mut [0.0; 50], 1, 100);
+        assert_eq!(clock.load(Ordering::Relaxed), 500);
+        d.seek_ms(200);
+        assert_eq!(clock.load(Ordering::Relaxed), 200);
+        d.unload();
+        assert_eq!(clock.load(Ordering::Relaxed), NO_CLOCK, "même horloge après déchargement");
+        d.load(mono(&[0.0; 100], 100), CUE);
+        assert_eq!(clock.load(Ordering::Relaxed), 0);
+    }
+
+    /// V1 : le son de l'ordinateur est-il capturé (loopback WASAPI) ? Joue 1,5 s d'un son faible.
+    /// Lancé à la main : `cargo test -p luma-audio -- --ignored loopback`.
+    #[test]
+    #[ignore]
+    fn loopback_captures_what_the_computer_plays() {
+        let mut p = Player::new();
+        p.start_output().expect("sortie audio");
+        let tone: Vec<f32> = (0..48_000 * 2).map(|i| (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin() * 0.05).collect();
+        let levels = Arc::new(Mutex::new(Vec::new()));
+        let l = levels.clone();
+        let cap = capture::Capture::start(&capture::CaptureSource::System, move |f| l.lock().unwrap().push(f.level)).expect("capture");
+        p.deck().load(mono(&tone, 48_000), CUE);
+        p.deck().play();
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(cap);
+        let v = levels.lock().unwrap();
+        let max = v.iter().copied().fold(0.0f32, f32::max);
+        eprintln!("loopback : {} mesures, niveau max {max}", v.len());
+        assert!(v.len() > 20 && max > 0.2, "rien capturé");
     }
 
     #[test]

@@ -495,6 +495,280 @@ pub struct PlaylistItem {
     pub looped: bool,
     pub fade_in_ms: u32,
     pub fade_out_ms: u32,
+    /// Lumière pendant ce média : manuelle, IA (analyse du morceau) ou séquence de la timeline.
+    #[serde(default)]
+    pub light_mode: LightMode,
+    /// Réglages IA propres au média ; `None` = réglages généraux du show.
+    #[serde(default)]
+    pub ai_settings: Option<AiSettings>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightMode {
+    #[default]
+    Manual,
+    Ai,
+    Sequence,
+}
+
+// ---------- Timeline (lot 11) ----------
+
+/// Forme des fondus d'un bloc.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Interp {
+    /// Instantané : pas de fondu.
+    Step,
+    #[default]
+    Linear,
+    /// Lissé (smoothstep) : départ et arrivée en douceur.
+    Smooth,
+}
+
+impl Interp {
+    /// Courbe 0..=1 → 0..=1.
+    pub fn shape(self, k: f32) -> f32 {
+        let k = k.clamp(0.0, 1.0);
+        match self {
+            Interp::Step => 1.0,
+            Interp::Linear => k,
+            Interp::Smooth => k * k * (3.0 - 2.0 * k),
+        }
+    }
+}
+
+/// Contenu d'un bloc. Couleur, bicouleur, noir, enregistré, mémoire et position vont sur les pistes
+/// de groupe ou de projecteur ; effet sur la piste d'effets.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockKind {
+    Color { color: Rgb },
+    /// Passe de `color1` à `color2` sur la durée du bloc.
+    Bicolor { color1: Rgb, color2: Rgb },
+    Memory { memory_id: String },
+    Position { position_id: String },
+    Effect { effect_id: String },
+    /// Force le noir (dimmer 0), même si un fader manuel est levé avant le bloc.
+    Black,
+    /// Jeu en direct enregistré (REC Lumière) : couleur fixe, niveau 0..=100 par point (ms depuis le début du bloc).
+    Recorded { color: Rgb, keyframes: Vec<(u32, u8)> },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Block {
+    pub id: String,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    #[serde(flatten)]
+    pub kind: BlockKind,
+    /// 0..=100
+    pub intensity: u8,
+    pub fade_in_ms: u32,
+    pub fade_out_ms: u32,
+    pub interpolation: Interp,
+    pub locked: bool,
+}
+
+impl Block {
+    pub fn end_ms(&self) -> u64 {
+        self.start_ms + self.duration_ms
+    }
+
+    pub fn covers(&self, t: u64) -> bool {
+        self.start_ms <= t && t < self.end_ms()
+    }
+}
+
+/// Cible d'une piste.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Hash)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrackTarget {
+    Group { group_id: String },
+    Fixture { fixture_id: String },
+    /// Effets lancés pendant le bloc (les cibles sont celles de l'effet).
+    Effect,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct SeqTrack {
+    pub id: String,
+    #[serde(flatten)]
+    pub target: TrackTarget,
+    pub blocks: Vec<Block>,
+}
+
+/// Séquence lumière d'un média (tables `sequences`, `seq_tracks`, `seq_blocks`).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Sequence {
+    pub id: String,
+    pub item_id: String,
+    pub default_block_ms: u32,
+    /// Ordre = priorité : à instant égal, la dernière piste l'emporte.
+    pub tracks: Vec<SeqTrack>,
+}
+
+pub const MAX_TRACKS: usize = 64;
+pub const MAX_BLOCKS: usize = 20_000;
+/// Une séquence ne dépasse pas 24 h.
+pub const MAX_SEQ_MS: u64 = 86_400_000;
+
+impl Sequence {
+    /// Mêmes règles que le schéma SQL, avec un message lisible.
+    pub fn check(&self) -> Result<(), String> {
+        if self.tracks.len() > MAX_TRACKS {
+            return Err(format!("au plus {MAX_TRACKS} pistes"));
+        }
+        if self.default_block_ms == 0 {
+            return Err("durée de bloc par défaut nulle".into());
+        }
+        let mut targets = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        let mut n = 0;
+        for t in &self.tracks {
+            if !targets.insert(&t.target) {
+                return Err("deux pistes visent la même cible".into());
+            }
+            for b in &t.blocks {
+                n += 1;
+                if !ids.insert(b.id.as_str()) {
+                    return Err("deux blocs ont le même identifiant".into());
+                }
+                if b.duration_ms == 0 || b.end_ms() > MAX_SEQ_MS {
+                    return Err("bloc de durée nulle ou au-delà de 24 h".into());
+                }
+                if b.intensity > 100 {
+                    return Err("intensité de bloc hors de 0 à 100".into());
+                }
+                if b.fade_in_ms as u64 + b.fade_out_ms as u64 > b.duration_ms {
+                    return Err("les fondus d'un bloc dépassent sa durée".into());
+                }
+                let fx_block = matches!(b.kind, BlockKind::Effect { .. });
+                if fx_block != (t.target == TrackTarget::Effect) {
+                    return Err("les effets vont sur la piste d'effets, le reste sur les pistes de groupe ou de projecteur".into());
+                }
+                if let BlockKind::Recorded { keyframes, .. } = &b.kind
+                    && (keyframes.is_empty() || keyframes.windows(2).any(|w| w[0].0 > w[1].0) || keyframes.iter().any(|k| k.1 > 100 || k.0 as u64 > b.duration_ms))
+                {
+                    return Err("bloc enregistré illisible".into());
+                }
+            }
+        }
+        if n > MAX_BLOCKS {
+            return Err(format!("au plus {MAX_BLOCKS} blocs"));
+        }
+        Ok(())
+    }
+}
+
+// ---------- IA lumière et mode Live (lot 12) ----------
+
+/// État musical, du plus calme au plus intense.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicState {
+    #[default]
+    Calm,
+    Beat,
+    Rise,
+    Drop,
+    Peak,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StrobeMode {
+    Off,
+    /// Seulement sur les pics et les drops.
+    #[default]
+    Auto,
+    Continuous,
+}
+
+/// Effet joué par l'IA au moment d'un drop.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DropFx {
+    #[default]
+    WhiteFlash,
+    Strobe,
+    /// Un temps de noir, puis plein feu.
+    BlackThenFull,
+    Chase,
+    /// Couleur complémentaire de la couleur en cours.
+    Complement,
+    Rainbow,
+}
+
+/// Réglages des règles de l'IA lumière (pas d'apprentissage automatique).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct AiSettings {
+    /// 1 à 8 couleurs.
+    pub palette: Vec<Rgb>,
+    /// Couleurs différentes en même temps sur les groupes (1 à 3).
+    pub colors_at_once: u8,
+    /// 0..=100 : à 0, la couleur change toutes les 16 mesures ; à 100, à chaque temps.
+    pub nervousness: u8,
+    /// Lyres : vitesse et amplitude 0..=100 (0 = immobiles).
+    pub move_speed: u8,
+    pub move_amp: u8,
+    pub strobe: StrobeMode,
+    pub drop: DropFx,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            palette: vec![Rgb::new(255, 0, 0), Rgb::new(0, 64, 255), Rgb::new(160, 0, 255), Rgb::new(255, 96, 0)],
+            colors_at_once: 2,
+            nervousness: 50,
+            move_speed: 40,
+            move_amp: 40,
+            strobe: StrobeMode::Auto,
+            drop: DropFx::WhiteFlash,
+        }
+    }
+}
+
+impl AiSettings {
+    pub fn check(&self) -> Result<(), String> {
+        if self.palette.is_empty() || self.palette.len() > 8 {
+            return Err("la palette de l'IA compte 1 à 8 couleurs".into());
+        }
+        if !(1..=3).contains(&self.colors_at_once) {
+            return Err("1 à 3 couleurs simultanées".into());
+        }
+        if self.nervousness > 100 || self.move_speed > 100 || self.move_amp > 100 {
+            return Err("réglage IA hors de 0 à 100".into());
+        }
+        Ok(())
+    }
+}
+
+/// Mesures audio envoyées au moteur (~20 à 40 fois par seconde), quelle que soit la source.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct AudioFeatures {
+    /// Niveau global normalisé 0..=1 (RMS ramené à la dynamique récente).
+    pub level: f32,
+    /// Énergie des bandes 0..=1 : graves 20–250 Hz, médiums 250 Hz–4 kHz, aigus 4–20 kHz.
+    pub bass: f32,
+    pub mid: f32,
+    pub high: f32,
+    /// Un temps est tombé depuis l'envoi précédent.
+    pub beat: bool,
+    /// 0 = inconnu.
+    pub bpm: f32,
+    pub state: MusicState,
+}
+
+/// Mode Live : MUSICAL (IA sur le rythme), AMBIANCE (changements lents, sans strobe) ou MANUEL (IA coupée).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveMode {
+    Musical,
+    Ambiance,
+    #[default]
+    Manual,
 }
 
 impl PlaylistItem {
@@ -508,7 +782,7 @@ impl PlaylistItem {
         match self.kind {
             MediaKind::Audio if self.path_rel.is_none() && self.path_abs.is_none() => Err(format!("« {} » : fichier manquant", self.title)),
             MediaKind::Pause if self.duration_ms.is_some_and(|d| d > 86_400_000) => Err("pause limitée à 24 h".into()),
-            _ => Ok(()),
+            _ => self.ai_settings.as_ref().map_or(Ok(()), AiSettings::check),
         }
     }
 }

@@ -10,7 +10,13 @@ use luma_engine::runtime::{self, EngineHandle};
 use luma_engine::runtime::Snapshot;
 use crate::library::Library;
 use crate::media::{self, PendingLoad, PlaylistEntry, Transport, TransportView};
-use luma_model::{MediaKind, PlaylistItem};
+use crate::timeline::{self as tl, GenOptions, Imported};
+use luma_audio::analysis::{Analysis, Section};
+use luma_audio::capture::{Capture, CaptureSource};
+use luma_engine::timeline::RecTake;
+use luma_midi::clock::ClockLink;
+use luma_model::{AiSettings, LightMode, LiveMode, MediaKind, PlaylistItem, Sequence};
+use std::collections::{HashMap, HashSet};
 use luma_engine::{Command, Engine};
 use luma_model::{factory_effects, Attr, Effect, Fixture, Group, MemBehavior, MemValue, Memory, PanTilt, Patch, Position, Profile};
 use luma_store::{new_id, ShowStore};
@@ -115,6 +121,84 @@ pub struct AddFixtures {
     pub name: Option<String>,
 }
 
+/// Mode Live du show (table show_settings, clé « live »).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct LiveConfig {
+    pub mode: LiveMode,
+    pub settings: AiSettings,
+}
+
+/// Source du mode Live (propre à la machine, pas enregistrée dans le show).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiveSource {
+    /// Son de l'ordinateur (loopback WASAPI).
+    System,
+    /// Micro ou entrée ligne.
+    Input { name: String },
+    /// MIDI Clock d'un logiciel DJ.
+    MidiClock { port: String },
+}
+
+enum LiveInput {
+    Audio(Capture),
+    Clock(ClockLink),
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct LiveState {
+    pub config: LiveConfig,
+    pub source: Option<LiveSource>,
+    /// Nom du périphérique ouvert.
+    pub device: Option<String>,
+    pub inputs: Vec<String>,
+    pub midi_inputs: Vec<String>,
+    pub error: Option<String>,
+    /// Un média en mode IA pilote l'IA (le mode Live reprend à la fin du média).
+    pub media_ai: bool,
+}
+
+/// Tout ce que l'éditeur de timeline affiche pour un média.
+#[derive(Serialize, Clone, Debug)]
+pub struct TimelineData {
+    pub item: PlaylistItem,
+    pub missing: bool,
+    pub sequence: Option<Sequence>,
+    pub memories: Vec<Memory>,
+    pub positions: Vec<Position>,
+    pub effects: Vec<Effect>,
+}
+
+/// Analyse d'un média vue par l'interface (la forme d'onde est réduite à 8 bits signés).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AnalysisView {
+    /// "pending", "ready" ou "error".
+    pub status: String,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+    pub bpm: Option<f32>,
+    pub beats_ms: Vec<u64>,
+    pub sections: Vec<Section>,
+    /// min, max, min, max… par tranche de 10 ms (×127).
+    pub peaks: Vec<i8>,
+}
+
+/// Un média à analyser hors du verrou de l'application.
+#[derive(Debug, Clone)]
+pub struct PendingAnalysis {
+    pub item_id: String,
+    pub path: PathBuf,
+}
+
+#[derive(Default)]
+struct LightSync {
+    /// (média, mode, version) déjà appliqué au moteur.
+    key: Option<(String, LightMode, u64)>,
+    /// Un média en mode IA alimente l'IA avec sa pré-analyse.
+    media_ai: bool,
+    last_ms: Option<u64>,
+}
+
 pub struct App {
     store: ShowStore,
     engine: Arc<EngineHandle>,
@@ -133,6 +217,18 @@ pub struct App {
     durations: std::collections::HashMap<String, u64>,
     undo: Vec<Patch>,
     redo: Vec<Patch>,
+    /// Analyses des médias (id de ligne → analyse), recalculées à chaque session.
+    /// shortcut: cache en mémoire, pas encore dans la table media_analysis ; à y écrire si l'analyse au lancement gêne.
+    analyses: HashMap<String, Arc<Analysis>>,
+    analyzing: HashSet<String>,
+    analysis_errors: HashMap<String, String>,
+    light: LightSync,
+    /// Incrémentée à chaque modification de la playlist ou d'une séquence : la lumière du média se recale.
+    light_version: u64,
+    live: Option<LiveInput>,
+    live_source: Option<LiveSource>,
+    live_error: Option<String>,
+    last_take: Option<u32>,
 }
 
 impl App {
@@ -147,14 +243,26 @@ impl App {
         let (sim, _probe) = Simulation::new();
         let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
         let library = Library::open(settings_path.as_deref().and_then(Path::parent).map(|d| d.join("library")));
+        // La position du lecteur audio est l'horloge maître de la timeline.
+        let transport = Transport::new();
+        let clock = transport.player.clock();
         Ok(Self {
             library,
-            transport: Transport::new(),
+            transport,
             durations: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            analyses: HashMap::new(),
+            analyzing: HashSet::new(),
+            analysis_errors: HashMap::new(),
+            light: LightSync::default(),
+            light_version: 0,
+            live: None,
+            live_source: None,
+            live_error: None,
+            last_take: None,
             store,
-            engine: Arc::new(runtime::spawn(engine, Box::new(sim), FPS)),
+            engine: Arc::new(runtime::spawn_with_clock(engine, Box::new(sim), FPS, clock)),
             current: OutputChoice::Simulation,
             settings,
             settings_path,
@@ -313,7 +421,18 @@ impl App {
 
     pub fn command(&self, cmd: Command) -> Result<(), String> {
         // Ce qui appartient au show passe par check → show → moteur → autosave, jamais en direct.
-        if matches!(cmd, Command::SetPatch { .. } | Command::SetMemories { .. } | Command::SetEffects { .. } | Command::SetPositions { .. }) {
+        if matches!(
+            cmd,
+            Command::SetPatch { .. }
+                | Command::SetMemories { .. }
+                | Command::SetEffects { .. }
+                | Command::SetPositions { .. }
+                | Command::SetSequence { .. }
+                | Command::LiveSet { .. }
+                | Command::AudioFeatures { .. }
+                | Command::SeqRecStart { .. }
+                | Command::SeqRecStop
+        ) {
             return Err("cette donnée du show se modifie par ses propres commandes".into());
         }
         self.engine.send(cmd).map_err(|e| e.0)
@@ -352,6 +471,7 @@ impl App {
 
     fn commit_playlist(&mut self, items: Vec<PlaylistItem>) -> Result<Vec<PlaylistEntry>, String> {
         self.store.save_playlist(&items).map_err(|e| e.to_string())?;
+        self.light_version += 1;
         self.autosave_logged();
         self.playlist()
     }
@@ -376,6 +496,8 @@ impl App {
                 looped: false,
                 fade_in_ms: 0,
                 fade_out_ms: 0,
+                light_mode: LightMode::Manual,
+                ai_settings: None,
             });
         }
         self.commit_playlist(items)
@@ -388,7 +510,7 @@ impl App {
             Some(ms) => format!("Pause {} s", ms / 1000),
             None => "Pause (attend Continuer)".into(),
         };
-        items.push(PlaylistItem { id: new_id("pause"), kind: MediaKind::Pause, title, path_rel: None, path_abs: None, duration_ms, volume: 100, looped: false, fade_in_ms: 0, fade_out_ms: 0 });
+        items.push(PlaylistItem { id: new_id("pause"), kind: MediaKind::Pause, title, path_rel: None, path_abs: None, duration_ms, volume: 100, looped: false, fade_in_ms: 0, fade_out_ms: 0, light_mode: LightMode::Manual, ai_settings: None });
         self.commit_playlist(items)
     }
 
@@ -501,6 +623,10 @@ impl App {
     fn reload_engine(&mut self) -> Result<(), String> {
         self.transport.stop(); // un autre show : sa propre playlist
         self.durations.clear();
+        self.analyses.clear();
+        self.analysis_errors.clear();
+        self.light = LightSync::default();
+        self.light_version += 1;
         let cmds = show_commands(&self.store)?;
         self.engine.send(Command::Clear).map_err(|e| e.0)?;
         for cmd in cmds {
@@ -514,6 +640,291 @@ impl App {
             eprintln!("[luma] sauvegarde automatique impossible : {e}");
         }
     }
+
+    // ---------- Timeline et REC Lumière (lot 11) ----------
+
+    fn item(&self, item_id: &str) -> Result<PlaylistItem, String> {
+        self.items()?.into_iter().find(|i| i.id == item_id && i.kind == MediaKind::Audio).ok_or_else(|| "média introuvable dans la playlist".to_string())
+    }
+
+    pub fn timeline(&self, item_id: &str) -> Result<TimelineData, String> {
+        let item = self.item(item_id)?;
+        let missing = media::resolve(&item, self.store.path()).is_none();
+        Ok(TimelineData {
+            missing,
+            sequence: self.store.load_sequence(item_id).map_err(|e| e.to_string())?,
+            memories: self.memories()?,
+            positions: self.positions()?,
+            effects: self.effects()?.effects,
+            item,
+        })
+    }
+
+    /// Enregistre (ou supprime, `None`) la séquence du média. Une séquence enregistrée passe le média
+    /// en mode « Séquence » : elle se joue à la lecture.
+    pub fn sequence_save(&mut self, item_id: &str, seq: Option<Sequence>) -> Result<Option<Sequence>, String> {
+        let mut items = self.items()?;
+        let it = items.iter_mut().find(|i| i.id == item_id && i.kind == MediaKind::Audio).ok_or("média introuvable dans la playlist")?;
+        let seq = seq.map(|mut s| {
+            s.item_id = item_id.into();
+            s
+        });
+        if let Some(s) = &seq {
+            s.check()?;
+            if s.tracks.iter().any(|t| !t.blocks.is_empty()) {
+                it.light_mode = LightMode::Sequence;
+            }
+        } else if it.light_mode == LightMode::Sequence {
+            it.light_mode = LightMode::Manual;
+        }
+        self.store.save_sequence(item_id, seq.as_ref()).map_err(|e| e.to_string())?;
+        self.store.save_playlist(&items).map_err(|e| e.to_string())?;
+        self.light_version += 1;
+        self.autosave_logged();
+        self.store.load_sequence(item_id).map_err(|e| e.to_string())
+    }
+
+    pub fn sequence_export(&self, item_id: &str, path: &Path) -> Result<(), String> {
+        let seq = self.store.load_sequence(item_id).map_err(|e| e.to_string())?.ok_or("ce média n'a pas encore de séquence")?;
+        let tmp = path.with_extension("lumaseq.tmp");
+        std::fs::write(&tmp, tl::export_json(&seq)?).map_err(|e| format!("{} : {e}", path.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("{} : {e}", path.display()))
+    }
+
+    /// Remplace la séquence du média par celle du fichier (références absentes du show écartées).
+    pub fn sequence_import(&mut self, item_id: &str, path: &Path) -> Result<Imported, String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{} : {e}", path.display()))?;
+        if meta.len() > 32 * 1024 * 1024 {
+            return Err("fichier de séquence trop gros (32 Mo au plus)".into());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))?;
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        let mems: Vec<String> = self.memories()?.into_iter().map(|m| m.id).collect();
+        let pos: Vec<String> = self.positions()?.into_iter().map(|p| p.id).collect();
+        let mut got = tl::import_json(&raw, item_id, &patch, &mems, &pos, &self.effects()?.effects)?;
+        got.sequence = self.sequence_save(item_id, Some(got.sequence))?.ok_or("séquence vide")?;
+        Ok(got)
+    }
+
+    /// Première séquence générée à partir de l'analyse (non enregistrée : l'éditeur l'applique, annulable).
+    pub fn sequence_generate(&self, item_id: &str, opts: &GenOptions) -> Result<Sequence, String> {
+        let a = self.analyses.get(item_id).ok_or("analyse du morceau en cours : réessayez dans un instant")?;
+        let palette = self.live_config()?.settings.palette;
+        let patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        if let Some(g) = opts.groups.iter().find(|g| !patch.groups.iter().any(|x| &x.id == *g)) {
+            return Err(format!("groupe inconnu : {g}"));
+        }
+        tl::generate(item_id, a, opts, &palette, &self.effects()?.effects)
+    }
+
+    /// Analyse du média : prête, en cours, ou à lancer (renvoie alors le travail à faire hors verrou).
+    pub fn analysis_request(&mut self, item_id: &str) -> Result<(AnalysisView, Option<PendingAnalysis>), String> {
+        if !self.analyses.contains_key(item_id) && !self.analyzing.contains(item_id) && !self.analysis_errors.contains_key(item_id) {
+            let item = self.item(item_id)?;
+            let path = media::resolve(&item, self.store.path()).ok_or_else(|| format!("« {} » : fichier introuvable, utilisez « Localiser »", item.title))?;
+            self.analyzing.insert(item_id.into());
+            return Ok((self.analysis_view(item_id), Some(PendingAnalysis { item_id: item_id.into(), path })));
+        }
+        Ok((self.analysis_view(item_id), None))
+    }
+
+    /// Relance une analyse en erreur (fichier relocalisé, par exemple).
+    pub fn analysis_retry(&mut self, item_id: &str) -> Result<(AnalysisView, Option<PendingAnalysis>), String> {
+        self.analysis_errors.remove(item_id);
+        self.analysis_request(item_id)
+    }
+
+    pub fn analysis_done(&mut self, item_id: &str, r: Result<Analysis, String>) {
+        self.analyzing.remove(item_id);
+        match r {
+            Ok(a) => {
+                self.durations.insert(item_id.into(), a.duration_ms);
+                self.analyses.insert(item_id.into(), Arc::new(a));
+            }
+            Err(e) => {
+                self.analysis_errors.insert(item_id.into(), e);
+            }
+        }
+    }
+
+    pub fn analysis_view(&self, item_id: &str) -> AnalysisView {
+        let empty = |status: &str, error: Option<String>| AnalysisView { status: status.into(), error, duration_ms: 0, bpm: None, beats_ms: vec![], sections: vec![], peaks: vec![] };
+        if let Some(e) = self.analysis_errors.get(item_id) {
+            return empty("error", Some(e.clone()));
+        }
+        let Some(a) = self.analyses.get(item_id) else { return empty("pending", None) };
+        let q = |x: f32| (x.clamp(-1.0, 1.0) * 127.0).round() as i8;
+        AnalysisView {
+            status: "ready".into(),
+            error: None,
+            duration_ms: a.duration_ms,
+            bpm: a.bpm,
+            beats_ms: a.beats_ms.clone(),
+            sections: a.sections.clone(),
+            peaks: a.waveform.iter().flat_map(|&(lo, hi)| [q(lo), q(hi)]).collect(),
+        }
+    }
+
+    /// Lance une passe REC : le média doit être celui du lecteur.
+    pub fn rec_start(&mut self, item_id: &str, groups: Vec<String>, effects: bool, overwrite: bool) -> Result<(), String> {
+        let t = self.transport.view();
+        if t.item_id.as_deref() != Some(item_id) || t.duration_ms == 0 {
+            return Err("lancez d'abord la lecture de ce média : le REC suit sa position".into());
+        }
+        self.last_take = self.engine.snapshot().take.as_ref().map(|t| t.id);
+        self.engine.send(Command::SeqRecStart { groups, effects, overwrite }).map_err(|e| e.0)
+    }
+
+    /// Arrête la passe ; l'appelant attend la prise (`take_after`) sans tenir le verrou.
+    pub fn rec_stop(&mut self) -> Result<(Arc<luma_engine::runtime::EngineHandle>, Option<u32>), String> {
+        if self.engine.snapshot().rec.is_none() {
+            return Err("aucun enregistrement en cours".into());
+        }
+        self.engine.send(Command::SeqRecStop).map_err(|e| e.0)?;
+        Ok((self.engine.clone(), self.last_take))
+    }
+
+    /// Ajoute la prise à la séquence du média et l'enregistre.
+    pub fn rec_merge(&mut self, item_id: &str, take: &RecTake) -> Result<Option<Sequence>, String> {
+        let seq = self.store.load_sequence(item_id).map_err(|e| e.to_string())?;
+        let merged = tl::merge_take(seq, item_id, take)?;
+        self.sequence_save(item_id, Some(merged))
+    }
+
+    // ---------- IA lumière et mode Live (lot 12) ----------
+
+    fn live_config(&self) -> Result<LiveConfig, String> {
+        Ok(self.store.setting("live").map_err(|e| e.to_string())?.unwrap_or_default())
+    }
+
+    pub fn live_state(&self) -> Result<LiveState, String> {
+        self.live_view(true)
+    }
+
+    /// `devices` : relire les entrées audio et MIDI (lent) ; sinon listes vides, l'interface garde les siennes.
+    fn live_view(&self, devices: bool) -> Result<LiveState, String> {
+        let device = match &self.live {
+            Some(LiveInput::Audio(c)) => Some(c.device.clone()),
+            Some(LiveInput::Clock(c)) => Some(c.port.clone()),
+            None => None,
+        };
+        let capture_error = match &self.live {
+            Some(LiveInput::Audio(c)) => c.error(),
+            _ => None,
+        };
+        Ok(LiveState {
+            config: self.live_config()?,
+            source: self.live_source.clone(),
+            device,
+            inputs: if devices { luma_audio::capture::input_devices() } else { vec![] },
+            midi_inputs: if devices { luma_midi::list_ports().map(|p| p.inputs).unwrap_or_default() } else { vec![] },
+            error: capture_error.or_else(|| self.live_error.clone()),
+            media_ai: self.light.media_ai,
+        })
+    }
+
+    /// Mode et réglages Live (enregistrés dans le show). Un média en mode IA garde la main jusqu'à sa fin.
+    pub fn live_set(&mut self, config: LiveConfig) -> Result<LiveState, String> {
+        config.settings.check()?;
+        self.store.set_setting("live", &config).map_err(|e| e.to_string())?;
+        if !self.light.media_ai {
+            self.engine.send(Command::LiveSet { mode: config.mode, settings: config.settings }).map_err(|e| e.0)?;
+        }
+        self.autosave_logged();
+        self.live_view(false)
+    }
+
+    /// Ouvre la source du mode Live (ou la ferme : `None`). L'ancienne source est d'abord libérée.
+    pub fn live_source(&mut self, source: Option<LiveSource>) -> Result<LiveState, String> {
+        self.live = None;
+        self.live_source = None;
+        self.live_error = None;
+        self.light.key = None; // un média en mode IA se recale (la source Live a priorité)
+        if let Some(src) = source {
+            let engine = self.engine.clone();
+            let sink = move |f| {
+                let _ = engine.send(Command::AudioFeatures { features: f });
+            };
+            let opened = match &src {
+                LiveSource::System => Capture::start(&CaptureSource::System, sink).map(LiveInput::Audio),
+                LiveSource::Input { name } => Capture::start(&CaptureSource::Input { name: name.clone() }, sink).map(LiveInput::Audio),
+                LiveSource::MidiClock { port } => ClockLink::connect(port, sink).map(LiveInput::Clock),
+            };
+            match opened {
+                Ok(input) => {
+                    self.live = Some(input);
+                    self.live_source = Some(src);
+                }
+                Err(e) => {
+                    self.live_error = Some(e.clone());
+                    return Err(e);
+                }
+            }
+        }
+        self.live_state()
+    }
+
+    /// Plafond d'intensité de l'IA pour un groupe (0..=100).
+    pub fn group_set_max(&mut self, id: &str, level: u8) -> Result<PatchView, String> {
+        if level > 100 {
+            return Err("plafond hors de 0 à 100".into());
+        }
+        let mut patch = self.store.load_patch().map_err(|e| e.to_string())?;
+        patch.groups.iter_mut().find(|g| g.id == id).ok_or("groupe inconnu")?.max_level = level;
+        self.commit(patch)
+    }
+
+    /// Appelé ~20 fois par seconde : la lumière suit le média en cours (séquence, IA par média).
+    /// Renvoie l'analyse à lancer hors verrou si un média en mode IA n'est pas encore analysé.
+    pub fn light_tick(&mut self) -> Result<Option<PendingAnalysis>, String> {
+        let view = self.transport.view();
+        let items = self.items()?;
+        let item = view.item_id.as_ref().and_then(|id| items.iter().find(|i| &i.id == id));
+        let key = item.map(|i| (i.id.clone(), i.light_mode, self.light_version));
+        if key != self.light.key {
+            self.light.key = key;
+            let seq = match item {
+                Some(i) if i.light_mode == LightMode::Sequence => self.store.load_sequence(&i.id).map_err(|e| e.to_string())?,
+                _ => None,
+            };
+            self.engine.send(Command::SetSequence { sequence: seq }).map_err(|e| e.0)?;
+            let media_ai = item.filter(|i| i.light_mode == LightMode::Ai && self.live.is_none());
+            match media_ai {
+                Some(i) => {
+                    let settings = match &i.ai_settings {
+                        Some(s) => s.clone(),
+                        None => self.live_config()?.settings,
+                    };
+                    self.engine.send(Command::LiveSet { mode: LiveMode::Musical, settings }).map_err(|e| e.0)?;
+                    self.light.media_ai = true;
+                }
+                None if self.light.media_ai => {
+                    self.light.media_ai = false;
+                    let live = self.live_config()?;
+                    self.engine.send(Command::LiveSet { mode: live.mode, settings: live.settings }).map_err(|e| e.0)?;
+                }
+                None => {}
+            }
+            self.light.last_ms = None;
+        }
+        if !self.light.media_ai {
+            return Ok(None);
+        }
+        let Some(id) = view.item_id else { return Ok(None) };
+        match self.analyses.get(&id) {
+            Some(a) => {
+                let ms = view.position_ms;
+                if view.playing {
+                    let prev = self.light.last_ms.unwrap_or(ms);
+                    self.engine.send(Command::AudioFeatures { features: a.features_at(ms, prev) }).map_err(|e| e.0)?;
+                }
+                self.light.last_ms = Some(ms);
+                Ok(None)
+            }
+            None => Ok(self.analysis_request(&id).ok().and_then(|(_, job)| job)),
+        }
+    }
+
 
     // ---------- Effets et positions (lot 8) ----------
 
@@ -1153,6 +1564,11 @@ fn show_commands(store: &ShowStore) -> Result<Vec<Command>, String> {
         Command::SetMemories { memories: store.load_memories().map_err(e)? },
         Command::SetEffects { effects, slots },
         Command::SetPositions { positions: store.load_positions().map_err(e)? },
+        Command::SetSequence { sequence: None },
+        {
+            let live: LiveConfig = store.setting("live").map_err(e)?.unwrap_or_default();
+            Command::LiveSet { mode: live.mode, settings: live.settings }
+        },
     ])
 }
 
@@ -1773,5 +2189,153 @@ mod tests {
         assert!(app.command(Command::SetEffects { effects: vec![], slots: vec![None; 8] }).is_err());
         assert!(app.command(Command::SetPositions { positions: vec![] }).is_err());
         assert!(app.command(Command::SetMemories { memories: vec![] }).is_err());
+    }
+
+    // ---------- Lots 11 et 12 : timeline, REC, IA par média, mode Live ----------
+
+    fn color_block(id: &str, start: u64, dur: u64, color: luma_model::Rgb) -> luma_model::Block {
+        luma_model::Block { id: id.into(), start_ms: start, duration_ms: dur, kind: luma_model::BlockKind::Color { color }, intensity: 100, fade_in_ms: 0, fade_out_ms: 0, interpolation: luma_model::Interp::Step, locked: false }
+    }
+
+    /// Show enregistré avec 2 projecteurs dans Face et un morceau de 4 s chargé puis mis en pause.
+    fn app_with_song(dir: &Path) -> (App, String) {
+        let song = dir.join("morceau.wav");
+        wav(&song, 4000);
+        let mut app = App::start(None).unwrap();
+        add(&mut app, 2, "grp-A");
+        let id = app.playlist_add(std::slice::from_ref(&song)).unwrap()[0].item.id.clone();
+        app.save_show(Some(&dir.join("s.lumashow"))).unwrap();
+        let p = app.transport_go(0).unwrap().unwrap();
+        app.transport_loaded(&p, luma_audio::Track::open(&p.path));
+        app.transport_toggle().unwrap(); // pause : l'horloge ne bouge plus qu'au gré des « seek »
+        (app, id)
+    }
+
+    fn at(app: &mut App, ms: u64) -> Arc<Snapshot> {
+        app.transport_seek(ms);
+        app.light_tick().unwrap();
+        wait_frame(app);
+        app.snapshot()
+    }
+
+    #[test]
+    fn sequence_plays_with_its_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id) = app_with_song(dir.path());
+        let blue = luma_model::Rgb::new(0, 0, 255);
+        let seq = Sequence {
+            id: "seq".into(),
+            item_id: String::new(),
+            default_block_ms: 2000,
+            tracks: vec![luma_model::SeqTrack { id: "t".into(), target: luma_model::TrackTarget::Group { group_id: "grp-A".into() }, blocks: vec![color_block("b", 1000, 2000, blue)] }],
+        };
+        let saved = app.sequence_save(&id, Some(seq)).unwrap().unwrap();
+        assert_eq!(saved.item_id, id);
+        assert_eq!(app.playlist().unwrap()[0].item.light_mode, LightMode::Sequence, "une séquence enregistrée passe le média en mode Séquence");
+        let s = at(&mut app, 500);
+        assert_eq!(s.media_ms, Some(500));
+        assert_eq!(s.fixtures[0].intensity, 0.0, "avant le bloc : rien");
+        let s = at(&mut app, 1500);
+        assert_eq!((s.fixtures[0].color, s.fixtures[0].intensity), (blue, 1.0), "dans le bloc : la timeline");
+        app.transport_stop();
+        app.light_tick().unwrap();
+        wait_frame(&app);
+        let s = app.snapshot();
+        assert_eq!((s.media_ms, s.fixtures[0].intensity), (None, 0.0), "média arrêté : la timeline se tait");
+        assert!(app.command(Command::SetSequence { sequence: None }).is_err(), "la séquence passe par le show");
+        assert!(app.command(Command::SeqResume).is_ok());
+    }
+
+    #[test]
+    fn rec_pass_becomes_blocks_in_the_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id) = app_with_song(dir.path());
+        assert!(app.rec_stop().is_err(), "rien à arrêter");
+        at(&mut app, 1000);
+        app.rec_start(&id, vec!["grp-A".into()], false, true).unwrap();
+        app.command(Command::PadPress { col: 1, row: 2 }).unwrap(); // rouge
+        app.command(Command::Fader { col: 1, value: 100 }).unwrap();
+        for ms in (1000..=2000).step_by(250) {
+            at(&mut app, ms);
+        }
+        app.command(Command::Fader { col: 1, value: 0 }).unwrap();
+        at(&mut app, 2100);
+        let (engine, before) = app.rec_stop().unwrap();
+        let start = std::time::Instant::now();
+        let take = loop {
+            if let Some(t) = engine.snapshot().take.clone().filter(|t| Some(t.id) != before) {
+                break t;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "pas de prise");
+            sleep(Duration::from_millis(5));
+        };
+        let seq = app.rec_merge(&id, &take).unwrap().unwrap();
+        let blocks = &seq.tracks[0].blocks;
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert_eq!(blocks[0].kind, luma_model::BlockKind::Color { color: luma_model::Rgb::new(255, 0, 0) });
+        assert!(blocks[0].start_ms <= 1250 && blocks[0].end_ms() >= 2000, "{:?}", blocks[0]);
+        assert_eq!(app.playlist().unwrap()[0].item.light_mode, LightMode::Sequence);
+    }
+
+    #[test]
+    fn media_ai_drives_the_engine_then_hands_back_to_live_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id) = app_with_song(dir.path());
+        app.live_set(LiveConfig { mode: LiveMode::Ambiance, settings: AiSettings::default() }).unwrap();
+        wait_frame(&app);
+        assert_eq!(app.snapshot().live.mode, LiveMode::Ambiance);
+        let mut it = app.playlist().unwrap()[0].item.clone();
+        it.light_mode = LightMode::Ai;
+        app.playlist_update(it.clone()).unwrap();
+        let job = app.light_tick().unwrap().expect("analyse à lancer");
+        assert_eq!(job.item_id, id);
+        assert_eq!(app.analysis_view(&id).status, "pending");
+        app.analysis_done(&id, luma_audio::Track::open(&job.path).map(|t| luma_audio::analysis::analyze(&t)));
+        let v = app.analysis_view(&id);
+        assert_eq!((v.status.as_str(), v.duration_ms, v.peaks.len()), ("ready", 4000, 800));
+        app.light_tick().unwrap();
+        wait_frame(&app);
+        assert!(app.live_state().unwrap().media_ai);
+        assert_eq!(app.snapshot().live.mode, LiveMode::Musical, "le média en mode IA pilote l'IA");
+        it.light_mode = LightMode::Manual;
+        app.playlist_update(it).unwrap();
+        app.light_tick().unwrap();
+        wait_frame(&app);
+        assert_eq!(app.snapshot().live.mode, LiveMode::Ambiance, "retour au mode Live du show");
+        // Génération automatique à partir de la même analyse.
+        let generated = app.sequence_generate(&id, &GenOptions { rainbow: false, groups: vec!["grp-A".into()], effects: false }).unwrap();
+        assert!(!generated.tracks[0].blocks.is_empty());
+        assert!(app.sequence_generate(&id, &GenOptions { rainbow: false, groups: vec!["inconnu".into()], effects: false }).is_err());
+        // Le mode Live est enregistré avec le show.
+        app.save_show(None).unwrap();
+        let mut other = App::start(None).unwrap();
+        other.open_show(&dir.path().join("s.lumashow")).unwrap();
+        assert_eq!(other.live_state().unwrap().config.mode, LiveMode::Ambiance);
+        // Plafond par groupe.
+        let v = app.group_set_max("grp-A", 40).unwrap();
+        assert_eq!(v.patch.groups.iter().find(|g| g.id == "grp-A").unwrap().max_level, 40);
+        assert!(app.group_set_max("grp-A", 101).is_err());
+    }
+
+    #[test]
+    fn sequence_export_import_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id) = app_with_song(dir.path());
+        assert!(app.sequence_export(&id, &dir.path().join("x.lumaseq")).is_err(), "pas encore de séquence");
+        let seq = Sequence {
+            id: "seq".into(),
+            item_id: id.clone(),
+            default_block_ms: 2000,
+            tracks: vec![luma_model::SeqTrack { id: "t".into(), target: luma_model::TrackTarget::Group { group_id: "grp-A".into() }, blocks: vec![color_block("b", 0, 1000, luma_model::Rgb::WHITE)] }],
+        };
+        app.sequence_save(&id, Some(seq)).unwrap();
+        let file = dir.path().join("x.lumaseq");
+        app.sequence_export(&id, &file).unwrap();
+        app.sequence_save(&id, None).unwrap();
+        assert_eq!(app.playlist().unwrap()[0].item.light_mode, LightMode::Manual, "séquence supprimée : retour au manuel");
+        let got = app.sequence_import(&id, &file).unwrap();
+        assert_eq!((got.dropped, got.sequence.tracks[0].blocks.len()), (0, 1));
+        std::fs::write(&file, b"pas du json").unwrap();
+        assert!(app.sequence_import(&id, &file).is_err());
     }
 }

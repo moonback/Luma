@@ -2,6 +2,8 @@
 //! L'interface lit un instantané (ArcSwap) sans jamais bloquer le tick : si elle gèle,
 //! la lumière continue de sortir (architecture.md § 4.3).
 
+use crate::ai::LiveView;
+use crate::timeline::{RecTake, RecView};
 use crate::{Command, CommandError, Engine, FixtureView, SurfaceView};
 use arc_swap::ArcSwap;
 use luma_dmx::{DmxOutput, LinkStatus};
@@ -37,6 +39,13 @@ pub struct Snapshot {
     pub fixtures: Vec<FixtureView>,
     pub output: OutputInfo,
     pub stats: Stats,
+    /// Position du média (horloge maître), None hors lecture.
+    pub media_ms: Option<u64>,
+    pub rec: Option<RecView>,
+    pub live: LiveView,
+    /// Dernière passe REC terminée (lue par l'application, pas envoyée à l'interface).
+    #[serde(skip)]
+    pub take: Option<Arc<RecTake>>,
 }
 
 struct OutputShared {
@@ -85,8 +94,16 @@ impl Drop for EngineHandle {
     }
 }
 
+/// Horloge maître absente (aucun média) dans l'atomique partagé.
+pub const NO_CLOCK: u64 = u64::MAX;
+
 /// Démarre le moteur à `fps` images par seconde (25..=44) avec une sortie.
-pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> EngineHandle {
+pub fn spawn(engine: Engine, output: Box<dyn DmxOutput>, fps: u32) -> EngineHandle {
+    spawn_with_clock(engine, output, fps, Arc::new(AtomicU64::new(NO_CLOCK)))
+}
+
+/// Idem, avec la position du lecteur audio comme horloge maître (lue avant chaque tick, sans verrou).
+pub fn spawn_with_clock(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32, clock: Arc<AtomicU64>) -> EngineHandle {
     let fps = fps.clamp(25, 44);
     let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -104,6 +121,10 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
             fixtures: out.fixtures,
             output: OutputInfo { name: output.name(), status: output.status(), frames_sent: 0, last_error: None },
             stats: Stats { fps, ..Default::default() },
+            media_ms: None,
+            rec: None,
+            live: engine.live_view(),
+            take: None,
         }
     };
     let snapshot = Arc::new(ArcSwap::from_pointee(first));
@@ -162,6 +183,8 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
                 }
                 let dt = now.duration_since(last).as_millis() as u32;
                 last = now;
+                let ms = clock.load(Ordering::Relaxed);
+                engine.set_media_clock((ms != NO_CLOCK).then_some(ms));
                 let out = engine.tick(dt);
                 match ftx.try_send(out.frame) {
                     Ok(()) | Err(TrySendError::Full(_)) => {}
@@ -177,6 +200,10 @@ pub fn spawn(mut engine: Engine, mut output: Box<dyn DmxOutput>, fps: u32) -> En
                         last_error: shared.last_error.lock().unwrap().clone(),
                     },
                     stats: stats.clone(),
+                    media_ms: engine.media_ms(),
+                    rec: engine.rec_view(),
+                    live: engine.live_view(),
+                    take: engine.take(),
                 }));
                 // Échéance absolue : pas de dérive cumulée. Si on a pris plus d'une période de retard, on se recale.
                 deadline += period;

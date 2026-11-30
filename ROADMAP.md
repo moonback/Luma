@@ -1,13 +1,13 @@
 # Feuille de route de Luma
 
-Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/features.csv`](replica/features.csv).
+Mise à jour : 30 novembre 2026. Source de vérité ligne par ligne : [`replica/features.csv`](replica/features.csv).
 
 ## Où en est-on
 
 | | faites | partielles | à faire |
 | --- | --- | --- | --- |
-| Fonctionnalités **indispensables** (79) | 26 | 30 | 23 |
-| Toutes fonctionnalités (174 hors périmètre exclu) | 36 | 41 | 97 |
+| Fonctionnalités **indispensables** (79) | 43 | 31 | 5 |
+| Toutes fonctionnalités (174 hors périmètre exclu) | 63 | 47 | 64 |
 
 **Règles qui valent pour chaque lot** :
 - Le moteur est testé avant l'interface (TDD sur les règles de fusion).
@@ -40,6 +40,8 @@ Mise à jour : 29 novembre 2026. Source de vérité ligne par ligne : [`replica/
 | 7. Bibliothèque et patch (1re partie) | « Mes projecteurs », import QLC+ `.qxf`, multi-modes, 16 bits, roue de couleurs, réglages lyre, annuler/rétablir, multi-sélection, dupliquer, groupes G/H, export/import `.lumapatch` | 29/11/2026 |
 | 7. Bibliothèque et patch (2e partie) | éditeur de profil manuel, plage utile, RGBA, tri, assistant de nouveau patch, patch de démonstration, export CSV, plan 2D multi-sélection (rectangle, Ctrl+A, flèches), alignement et répartition | 29/11/2026 |
 | 10. Player audio (1re partie) | crate `luma-audio` (symphonia + cpal), playlist dans le show, pauses fixes ou indéfinies, enchaînement automatique, volume par média et général, boucle, fondus, chemins relatifs et « Localiser », écran Playlist | 30/11/2026 |
+| 11. Timeline et REC Lumière | couche 2 du moteur sur l'horloge du lecteur, éditeur canvas (pistes groupe, projecteur, effets ; forme d'onde et temps), 7 types de blocs, fondus et interpolations, déplacer, étirer, couper, copier, verrouiller, peinture, zoom à la ms, annuler/rétablir, REC Lumière à passes multiples, override manuel, export/import `.lumaseq` | 30/11/2026 |
+| 12. Analyse audio, IA lumière et Live | FFT par bandes, RMS, onsets, BPM 40–200, sections ; loopback WASAPI (V1 vérifiée), entrée micro/ligne, MIDI Clock ; couche 3 (IA par règles), réglages par média, 6 effets DROP, plafonds par groupe ; mode Live Musical/Ambiance/Manuel ; génération automatique d'une séquence | 30/11/2026 |
 | 8. Effets et lyres (1re partie) | couche 6 du moteur, éditeur à couches, 8 effets d'usine + restaurer, E1–E8, exclusifs/superposés, vitesse globale, TAP, pad XY, positions mémorisées, figures pan/tilt | 29/11/2026 |
 
 ---
@@ -142,8 +144,7 @@ Indispensable pour un montage réel :
 
 **Reste à faire** :
 - vidéo plein écran sur le 2e écran et déformation 4 coins (vérification V2 d'abord) ;
-- mode lumière par média et lumière entre deux médias : attendent la timeline (lot 11) et l'IA (lot 12) ;
-- la position audio comme horloge maître du moteur : branchée au lot 11, avec la timeline qui en a besoin ;
+- lumière entre deux médias (Clear / Enchaîné) ; le mode lumière par média et l'horloge maître sont livrés avec les lots 11 et 12 ;
 - « lancer avec le son précédent », glisser-déposer, cartouches, départ programmé ;
 - décodage en flux pour les très longs médias (aujourd'hui décodés entièrement en mémoire).
 
@@ -159,7 +160,21 @@ Indispensable pour un montage réel :
 - **Vidéo** : sortie plein écran sur le 2e écran, asservie à l'horloge. Si WebView2 ne lit pas le MKV ou l'AVI, repli sur libmpv compilé en LGPL (V2). Déformation 4 coins.
 - **Autres** : cartouches, départ programmé.
 
-### Lot 11 : Timeline et REC Lumière (L)
+### Lot 11 : Timeline et REC Lumière (L) — livré
+
+**Livré le 30/11/2026** :
+- **Moteur, couche 2** : séquence du média évaluée à la position du lecteur (atomique publié par le fil audio, lu avant chaque tick, sans verrou) ; blocs couleur, bicouleur, mémoire, position, effet, noir et « enregistré » ; fondu d'entrée depuis l'état atteint, fondu de sortie, instantané / linéaire / lissé.
+- **Override** : timeline, IA et manuel se départagent par ordre d'activation (LTP) ; un fader ou un pad touché l'emporte jusqu'au bloc suivant ; « Retour séquence » et CLEAR rendent la main.
+- **Éditeur** (écran Timeline) : pistes par groupe, projecteur et effets ; forme d'onde, temps et sections sous les pistes ; bibliothèque ; inspecteur ; déplacer, étirer, couper, copier/coller, verrouiller, supprimer ; mode peinture ; aimant sur les temps ; zoom jusqu'à 2 px/ms ; Ctrl+Z / Ctrl+Y ; tout au clavier.
+- **REC Lumière** : pads, faders et effets des pistes armées enregistrés en blocs, passes « écraser » (blocs verrouillés gardés) ou « ajouter ».
+- **Fichiers** : séquences dans le show (tables `sequences`, `seq_tracks`, `seq_blocks`, schéma inchangé) ; export/import `.lumaseq` revérifié.
+- **Défaut corrigé** : `save_playlist` effaçait et réécrivait les lignes, ce qui aurait supprimé les séquences en cascade à chaque enregistrement ; il met maintenant à jour en place.
+
+**Reste à faire** :
+- fondu de retour après un override (il est instantané) ;
+- glisser un élément depuis la bibliothèque (aujourd'hui : choisir puis cliquer, peindre ou Entrée) ;
+- piste « séquence » distincte, enregistrement des mémoires pendant un REC ;
+- essai dans la fenêtre Tauri avec un vrai morceau (édition, lecture, REC) : la logique est couverte par les tests, l'interface par l'aperçu navigateur.
 
 - Éditeur de timeline en canvas : pistes par groupe, puis par projecteur, effet et séquence.
 - Forme d'onde et beats détectés sous les pistes.
@@ -169,7 +184,21 @@ Indispensable pour un montage réel :
 - **Override manuel** temporaire pendant la lecture, puis retour à la séquence.
 - Export et import d'une séquence.
 
-### Lot 12 : Analyse audio, IA lumière et mode Live (M)
+### Lot 12 : Analyse audio, IA lumière et mode Live (M) — livré
+
+**Livré le 30/11/2026** :
+- **Analyse** (`luma-audio`, `rustfft`) : bandes, RMS, flux spectral, BPM par autocorrélation (72, 120, 174 BPM retrouvés à ±1 sur pistes de clics), grille de temps, sections par règles ; même calcul en continu pour le Live.
+- **Sources** : son de l'ordinateur en loopback WASAPI (**V1 vérifiée** : signal joué puis recapturé sur la machine de développement), entrées micro/ligne, MIDI Clock (24 impulsions par temps).
+- **IA lumière** (couche 3, règles déterministes) : couleurs selon la nervosité, intensités selon l'état musical, lyres au tempo, strobe auto, 6 effets DROP, plafond par groupe (`max_level`) ; réglages généraux et par média.
+- **Mode Live** (écran Live) : Musical, Ambiance, Manuel, sur n'importe quelle source ; un média en mode IA prend la main le temps du morceau.
+- **Génération automatique** d'une première séquence (dominante ou arc-en-ciel, pistes choisies, effets sur drops et pics), annulable.
+
+**Reste à faire** :
+- essais sur de vrais morceaux (BPM, sections) et réglage des seuils ;
+- micro réel et MIDI Clock réel (loopMIDI, VirtualDJ) non essayés ;
+- cache de l'analyse dans `media_analysis` (aujourd'hui en mémoire, recalculée à chaque session) ;
+- onglets Live COULEURS / MOUVEMENT / DIMMER / GOBO / STROB / SPÉCIAL.
+
 
 - **Analyse** : FFT par bandes, RMS, onsets, BPM de 40 à 200, sections (calme, beat, montée, drop, pic).
 - **Sources** : son de l'ordinateur (capture loopback WASAPI, à vérifier en V1), micro ou ligne, **MIDI Clock** depuis un logiciel DJ.
@@ -209,7 +238,7 @@ Elles viennent de [`replica/architecture.md`](replica/architecture.md) § 12.
 
 | # | question | lot concerné | statut |
 | --- | --- | --- | --- |
-| V1 | `cpal` sait-il capturer le son de l'ordinateur (loopback WASAPI) ? Sinon, crate `wasapi` | 12 | ouvert |
+| V1 | `cpal` sait-il capturer le son de l'ordinateur (loopback WASAPI) ? Sinon, crate `wasapi` | 12 | résolu : oui (essai du 30/11/2026, sortie Realtek) |
 | V2 | WebView2 lit-il MKV et AVI ? Sinon, libmpv compilé en LGPL | 10 | ouvert |
 | V3 | Le break et le MAB de l'Open DMX respectent-ils les minimums DMX ? | 6 | ouvert (matériel requis) |
 | V4 | Protocole et LED de l'APC mini mk2 conformes ? | 6 | ouvert (matériel requis) |
@@ -233,6 +262,8 @@ Elles viennent de [`replica/architecture.md`](replica/architecture.md) § 12.
 | Identifiants horodatés | passer en UUID v7 avant toute fusion de shows (l'import de patch actuel remplace, il ne fusionne pas) | avant la fusion de shows |
 | Couleurs brutes dans quelques composants | ajouter un jeton `scrim` (règle « jetons uniquement ») | 2e partie du lot 8 |
 | Fil de flux éventuellement orphelin après un rechargement brutal de l'interface | sans gravité, à nettoyer | lot 10 |
+| Analyse audio en mémoire | recalculée à chaque session (quelques secondes par morceau) ; à écrire dans `media_analysis` | quand l'attente gênera |
+| Override sans fondu de retour | la timeline reprend la main d'un coup au bloc suivant | si besoin en spectacle |
 | Disposition de la fenêtre principale proche de la référence | à différencier avant toute diffusion publique (replica-brand) | avant lot 15 |
 
 ---
